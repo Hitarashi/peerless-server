@@ -82,7 +82,7 @@ pub async fn establish(database_url: &str) -> Result<AsyncPgConnection, diesel::
     let use_tls = config.get_ssl_mode() == tokio_postgres::config::SslMode::Require;
 
     if use_tls {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let tls = tokio_postgres_rustls::MakeRustlsConnect::new(
             rustls::ClientConfig::with_platform_verifier()

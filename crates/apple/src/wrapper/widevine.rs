@@ -148,7 +148,7 @@ pub struct ContentKey {
 }
 
 pub struct Cdm {
-    private_key: rsa::RsaPrivateKey,
+    private_key: rsa::PrivateKey,
     client_id: Vec<u8>,
 
     pssh_body: Vec<u8>,
@@ -160,7 +160,7 @@ pub struct Cdm {
 impl Cdm {
     pub fn new(kid: &[u8]) -> Result<Self, WrapperError> {
         use rsa::pkcs1::DecodeRsaPrivateKey;
-        let private_key = rsa::RsaPrivateKey::from_pkcs1_pem(DEVICE_PRIVATE_KEY_PEM)
+        let private_key = rsa::PrivateKey::from_pkcs1_pem(DEVICE_PRIVATE_KEY_PEM)
             .map_err(|e| WrapperError::Message(format!("Parse device private key: {e}")))?;
         let client_id = B64
             .decode(DEVICE_CLIENT_ID_B64)
@@ -271,7 +271,7 @@ impl Cdm {
 
         let session_key = self
             .private_key
-            .decrypt(rsa::Oaep::new::<sha1::Sha1>(), &session_key_enc)
+            .decrypt(rsa::Oaep::<sha1::Sha1>::new(), &session_key_enc)
             .map_err(|e| WrapperError::Message(format!("Unwrap session key: {e}")))?;
 
         let mut kek_input = Vec::with_capacity(12 + self.request_body.len() + 4);

@@ -8,28 +8,29 @@ license.workspace = true
 [dependencies]
 music = { path = "../music", features = ["diesel"] }
 peerless-core = { path = "../core" }
+
+aes-gcm.workspace = true
+base64.workspace = true
+chrono.workspace = true
 diesel.workspace = true
 diesel-async.workspace = true
 diesel_migrations.workspace = true
-tokio-postgres.workspace = true
-tokio-postgres-rustls.workspace = true
+flate2.workspace = true
+futures-util.workspace = true
+rand.workspace = true
 rustls.workspace = true
 rustls-platform-verifier.workspace = true
-futures-util.workspace = true
-chrono.workspace = true
-serde_json.workspace = true
 serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-postgres.workspace = true
+tokio-postgres-rustls.workspace = true
 tracing.workspace = true
-flate2.workspace = true
-sha2.workspace = true
-rand.workspace = true
-aes-gcm.workspace = true
-base64.workspace = true
 
 [dev-dependencies]
-tokio = { version = "1", features = ["full", "test-util"] }
+tokio = { workspace = true, features = ["test-util"] }
 
 [lib]
 

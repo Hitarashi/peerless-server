@@ -16,57 +16,67 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
-ferogram = {
-    git = "https://github.com/sayeed205/ferogram",
-    rev = "e2a42f682eb2ef7cbbe43a7ac6d811bb10f6435f",
-    features = ["html"],
-}
-diesel = { version = "2", features = ["postgres", "chrono", "serde_json"] }
-diesel-async = { version = "0.9", features = ["postgres", "bb8", "async-connection-wrapper"] }
-diesel_migrations = "2"
-tokio-postgres = "0.7"
-tokio-postgres-rustls = "0.14"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
-rustls-platform-verifier = "0.7"
-tokio = { version = "1", features = ["full"] }
-bytes = "1"
-tokio-util = "0.7"
-futures-util = "0.3"
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-anyhow = "1"
-thiserror = "2"
-chrono = { version = "0.4", features = ["serde"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-dotenvy = "0.15"
-regex = "1"
-flate2 = "1"
-zip = { version = "8", default-features = false, features = ["deflate-flate2"] }
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
-indexmap = "2"
-cuid2 = "0.1"
-sha2 = "0.11"
-sha1 = "0.10"
-# todo)) update sha1 to 0.11 when rsa updates to 0.10
-rsa = { version = "0.9", features = ["sha1", "getrandom"] }
-aes = "0.9"
-cbc = { version = "0.2", features = ["alloc"] }
-ctr = "0.10"
-cmac = "0.8"
-base64 = "0.23"
-rand = "0.10"
-symphonia = { version = "0.6", default-features = false, features = ["aac", "alac", "flac", "isomp4", "mp3", "ogg", "vorbis", "wav", "aiff", "pcm"] }
-realfft = "3"
-png = "0.18"
-mp4ameta = "0.13"
-metaflac = "0.2"
-id3 = "1"
-font8x8 = "0.3"
+# Telegram / MTProto
+ferogram = { git = "https://github.com/sayeed205/ferogram", rev = "5d35446aba1768cc6c6fab12cc6f62355d5d61f1", features = ["html"] }
+
+# Database & TLS
+diesel = { version = "2.4.1", features = ["postgres", "chrono", "serde_json"] }
+diesel-async = { version = "0.10.1", features = ["postgres", "bb8", "async-connection-wrapper"] }
+diesel_migrations = "2.4.0"
+rustls = { version = "0.23.48", default-features = false, features = ["aws-lc-rs", "std", "tls12", "logging"] }
+rustls-platform-verifier = "0.7.1"
+tokio-postgres = "0.7.19"
+tokio-postgres-rustls = "0.14.0"
+
+# Async Runtime & Serialization
+bytes = "1.12.2"
+chrono = { version = "0.4.45", features = ["serde"] }
+futures-util = "0.3.34"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+tokio = { version = "1.54.1", features = ["full"] }
+tokio-util = "0.7.20"
+
+# HTTP, Archives & Utilities
+cuid2 = "0.1.6"
+flate2 = "1.1.11"
+indexmap = "2.14.2"
+regex = "1.13.2"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
+
+# Crypto, Encoding & Randomness
+aes = "0.9.4"
+aes-gcm = "0.11.1"
+base64 = "0.23.1"
+cbc = { version = "0.2.1", features = ["alloc"] }
+cmac = "0.8.0"
+ctr = "0.10.1"
+rand = "0.10.4"
+rsa = { version = "0.10.0", features = ["getrandom", "hazmat"] }
+sha1 = "0.11.0"
+sha2 = "0.11.3"
+
+# Media, Audio & Tagging
+font8x8 = "0.3.1"
+id3 = "1.17.6"
+metaflac = "0.2.8"
 mp4-track = "=0.1.0"
+mp4ameta = "0.13.0"
+png = "0.18.1"
+realfft = "3.5.1"
+symphonia = { version = "0.6.1", default-features = false, features = ["aac", "alac", "flac", "isomp4", "mp3", "ogg", "vorbis", "wav", "aiff", "pcm"] }
 temari = { git = "https://github.com/WorldObservationLog/Temari" }
-parking_lot = "0.12"
-aes-gcm = "0.11"
+
+# Logging, Errors & Config
+anyhow = "1.0.105"
+dotenvy = "0.15.7"
+thiserror = "2.0.21"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+# Testing
+tempfile = "3.27.0"
 
 [workspace.lints.rust]
 dead_code = "deny"

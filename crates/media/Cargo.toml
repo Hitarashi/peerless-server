@@ -6,20 +6,20 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-png.workspace = true
 font8x8.workspace = true
+id3.workspace = true
+metaflac.workspace = true
+mp4-track.workspace = true
+mp4ameta.workspace = true
+png.workspace = true
 realfft.workspace = true
 symphonia.workspace = true
-mp4ameta.workspace = true
-metaflac.workspace = true
-id3.workspace = true
-mp4-track.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
-tempfile = "3"
+tempfile.workspace = true
 
 [lints]
 workspace = true
