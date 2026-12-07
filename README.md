@@ -22,7 +22,7 @@
 | `music`  | Provider-neutral music domain types.                                                    |
 | `core`   | Shared settings, retry helpers, limits, and cache types.                                |
 | `engine` | Rip orchestration, track ripping, ZIP assembly, acquisition streaming, and tagging.     |
-| `apple`  | Lyricsporn catalog and playlist metadata; Apple wrapper, mirror, and audio acquisition. |
+| `apple`  | Apple Music catalog and playlist metadata (MusicKit JWT); wrapper, mirror, and audio acquisition. |
 | `db`     | PostgreSQL models, migrations, persistence, and repositories.                           |
 | `media`  | Audio inspection, tagging, and spectrogram rendering.                                   |
 | `bot`    | Telegram bot commands, upload worker swarm, and application startup.                    |
@@ -144,7 +144,7 @@ docker run -d --name peerless \
 | `/info <link>` | Display track metadata, audio codec, and cache availability |
 | `/status` | Active ripping downloads with live cancellation controls |
 | `/spec` | Generate an audiophile FFT spectrogram from replied audio |
-| `/settings` | Operational toggles, Lyricsporn API URL, and default storefront |
+| `/settings` | Operational toggles and default storefront |
 | `/addchannel` | Register a private channel (`music`, `video`, `audio`, `subtitle`, etc.) |
 | `/removechannel` | Unregister a channel by ID |
 | `/channels` | List registered channels |
@@ -153,11 +153,8 @@ docker run -d --name peerless \
 | `/index` | Reconcile the `music` dump channel with PostgreSQL |
 | `/export` | Export compressed PostgreSQL backup archive |
 
-Set the Lyricsporn API base URL with `/settings lyricsporn_url <URL>` using the versioned API prefix, for example
-`https://<host>/api/v1`. Do not use only the site origin or the OpenAPI document URL: the client appends paths such as
-`/tracks/{id}` to the configured base. The URL has no default and must be configured. Use `/settings lyricsporn_url clear`
-to disable API-backed catalog, lyrics, and artwork lookups. The bot command updates the running process immediately;
-direct database edits require a bot restart because settings are cached in memory.
+Catalog metadata and playlists are resolved directly via Apple Music (`amp-api.music.apple.com`) using an automatically
+scraped and cached MusicKit developer JWT, and synchronized lyrics are raced concurrently across remote lyrics providers.
 
 ---
 
