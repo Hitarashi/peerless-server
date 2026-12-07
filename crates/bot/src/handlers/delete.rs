@@ -272,9 +272,10 @@ async fn delete_query_message(state: &BotState, query: &CallbackQuery) {
 async fn delete_dump_message(state: &BotState, message_id: i64) -> Result<(), String> {
     let message_id = i32::try_from(message_id)
         .map_err(|error| format!("dump message id out of range: {error}"))?;
+    let dump_peer = state.music_dump_peer().await?;
     let messages = state
         .client
-        .get_messages(state.dump_peer.clone(), &[message_id])
+        .get_messages(dump_peer, &[message_id])
         .await
         .map_err(|error| error.to_string())?;
     let Some(message) = messages.first() else {

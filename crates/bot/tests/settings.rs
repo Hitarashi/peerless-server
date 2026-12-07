@@ -65,7 +65,6 @@ fn catalog_and_detail_callbacks_round_trip() {
         (SettingPage::Apple, "settings:view:apple"),
         (SettingPage::Scopes, "settings:view:scopes"),
         (SettingPage::Lyricsporn, "settings:view:lyricsporn"),
-        (SettingPage::Stream, "settings:view:stream"),
         (SettingPage::Storefront, "settings:view:storefront"),
     ];
 
@@ -87,13 +86,6 @@ fn catalog_and_detail_callbacks_round_trip() {
     assert_eq!(
         TelegramAction::decode("settings:clear:lyricsporn").unwrap(),
         clear_lp
-    );
-
-    let clear_stream = TelegramAction::Settings(SettingsAction::ClearStreamUrl);
-    assert_eq!(clear_stream.encode(), "settings:clear:stream");
-    assert_eq!(
-        TelegramAction::decode("settings:clear:stream").unwrap(),
-        clear_stream
     );
 
     let sf = TelegramAction::Settings(SettingsAction::SetStorefront("jp".to_string()));

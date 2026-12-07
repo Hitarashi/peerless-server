@@ -15,10 +15,6 @@ fn default_storefront() -> String {
     FALLBACK_STOREFRONT.to_string()
 }
 
-fn default_stream_server_port() -> u16 {
-    4444
-}
-
 pub fn normalize_lyricsporn_api_url(value: &str) -> Option<String> {
     let trimmed = value.trim().trim_end_matches('/');
     let parsed = reqwest::Url::parse(trimmed).ok()?;
@@ -105,10 +101,6 @@ pub struct BotSettings {
     pub multi_link_rip_enabled: bool,
     #[serde(default = "default_true")]
     pub apple_rip_enabled: bool,
-    #[serde(default)]
-    pub stream_public_url: Option<String>,
-    #[serde(default = "default_stream_server_port")]
-    pub stream_server_port: u16,
 
     #[serde(default = "default_storefront")]
     pub default_storefront: String,
@@ -129,8 +121,6 @@ impl Default for BotSettings {
             txt_rip_enabled: true,
             multi_link_rip_enabled: true,
             apple_rip_enabled: true,
-            stream_public_url: None,
-            stream_server_port: 4444,
             default_storefront: default_storefront(),
             lyricsporn_api_url: None,
             extra: HashMap::new(),
@@ -213,8 +203,6 @@ mod tests {
         assert!(d.txt_rip_enabled);
         assert!(d.multi_link_rip_enabled);
         assert!(d.apple_rip_enabled);
-        assert_eq!(d.stream_public_url, None);
-        assert_eq!(d.stream_server_port, 4444);
         assert_eq!(d.default_storefront, "in");
     }
 

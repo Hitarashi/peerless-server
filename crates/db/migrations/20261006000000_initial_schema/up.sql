@@ -1,8 +1,15 @@
 CREATE TABLE users (
-    telegram_id BIGINT PRIMARY KEY,
+    id SERIAL PRIMARY KEY,
+    telegram_id BIGINT UNIQUE,
+    username TEXT,
     name TEXT,
+    role VARCHAR(16) NOT NULL DEFAULT 'user',
+    active BOOLEAN NOT NULL DEFAULT TRUE,
+    added_by_tg_id BIGINT,
     created_at TIMESTAMPTZ DEFAULT now() NOT NULL
 );
+CREATE INDEX idx_users_username ON users (username);
+CREATE INDEX idx_users_role_active ON users (role, active);
 
 CREATE TABLE tracks (
     id SERIAL PRIMARY KEY,
@@ -50,30 +57,6 @@ CREATE INDEX idx_albums_album ON albums (album_id);
 CREATE INDEX idx_albums_codec ON albums (codec);
 CREATE UNIQUE INDEX idx_albums_file_unique_id ON albums (file_unique_id);
 
-CREATE TABLE user_sessions (
-    id TEXT PRIMARY KEY,
-    telegram_id BIGINT NOT NULL REFERENCES users(telegram_id) ON DELETE CASCADE,
-    refresh_token_hash TEXT NOT NULL UNIQUE,
-    client_name TEXT,
-    client_version TEXT,
-    device_name TEXT,
-    platform TEXT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    last_active_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    expires_at TIMESTAMPTZ NOT NULL,
-    revoked BOOLEAN NOT NULL DEFAULT FALSE
-);
-CREATE INDEX idx_user_sessions_telegram_id ON user_sessions(telegram_id);
-CREATE INDEX idx_user_sessions_refresh_token_hash ON user_sessions(refresh_token_hash);
-
-CREATE TABLE one_time_auth_codes (
-    code VARCHAR(32) PRIMARY KEY,
-    telegram_id BIGINT NOT NULL REFERENCES users(telegram_id) ON DELETE CASCADE,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    expires_at TIMESTAMPTZ NOT NULL
-);
-CREATE INDEX idx_one_time_auth_codes_telegram_id ON one_time_auth_codes(telegram_id);
-
 CREATE TABLE tg_worker_sessions (
     bot_token_hash VARCHAR(64) PRIMARY KEY,
     session_data TEXT NOT NULL,
@@ -81,12 +64,26 @@ CREATE TABLE tg_worker_sessions (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE user_integrations (
-    telegram_id BIGINT NOT NULL REFERENCES users(telegram_id) ON DELETE CASCADE,
-    provider VARCHAR NOT NULL,
-    username TEXT NOT NULL,
-    encrypted_session_key TEXT NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (telegram_id, provider)
+CREATE TABLE channels (
+    id SERIAL PRIMARY KEY,
+    chat_id BIGINT UNIQUE NOT NULL,
+    purpose VARCHAR(32) NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+CREATE INDEX idx_channels_purpose_enabled ON channels (purpose, enabled);
+
+CREATE TABLE pending_invites (
+    id SERIAL PRIMARY KEY,
+    user_tg_id BIGINT NOT NULL,
+    chat_id BIGINT NOT NULL,
+    purpose VARCHAR(32) NOT NULL,
+    invite_link TEXT UNIQUE NOT NULL,
+    prompt_msg_id INTEGER,
+    command_msg_id INTEGER,
+    status VARCHAR(16) NOT NULL DEFAULT 'pending',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX idx_pending_user_status ON pending_invites (user_tg_id, status);
+CREATE INDEX idx_pending_prompt_msg ON pending_invites (user_tg_id, prompt_msg_id);

@@ -40,11 +40,6 @@ pub fn render_catalog_text(settings: &engine::settings::BotSettings) -> String {
         .as_deref()
         .map(escape)
         .unwrap_or_else(|| "Not configured".to_owned());
-    let stream_url = settings
-        .stream_public_url
-        .as_deref()
-        .map(escape)
-        .unwrap_or_else(|| "Not configured".to_owned());
     let storefront = engine::settings::resolve_default_storefront(settings);
 
     format!(
@@ -59,10 +54,8 @@ pub fn render_catalog_text(settings: &engine::settings::BotSettings) -> String {
 • <b>Artist Ripping:</b> {}<br/>\
 • <b>.TXT File Ripping:</b> {}<br/>\
 • <b>Multi-Link Ripping:</b> {}<br/><br/>\
-<b>Integrations & Networking:</b><br/>\
-• <b>Lyricsporn API URL:</b> <code>{lyricsporn_url}</code><br/>\
-• <b>Stream Public URL:</b> <code>{stream_url}</code><br/>\
-• <b>Stream Server Port:</b> <code>{}</code><br/><br/>\
+<b>Integrations:</b><br/>\
+• <b>Lyricsporn API URL:</b> <code>{lyricsporn_url}</code><br/><br/>\
 <blockquote><i>Select a setting below to view details, learn how to configure it, or change values.</i></blockquote>",
         mode_description(settings.ripping_mode),
         flag(settings.apple_rip_enabled),
@@ -72,7 +65,6 @@ pub fn render_catalog_text(settings: &engine::settings::BotSettings) -> String {
         flag(settings.artist_rip_enabled),
         flag(settings.txt_rip_enabled),
         flag(settings.multi_link_rip_enabled),
-        settings.stream_server_port,
     )
 }
 
@@ -103,10 +95,10 @@ fn catalog_keyboard(settings: &engine::settings::BotSettings) -> ferogram::tl::e
             "Content Scopes (Albums, TXT...) »",
             b"settings:view:scopes",
         )])
-        .row([
-            Button::callback("Lyricsporn API »", b"settings:view:lyricsporn"),
-            Button::callback("Stream Server »", b"settings:view:stream"),
-        ])
+        .row([Button::callback(
+            "Lyricsporn API »",
+            b"settings:view:lyricsporn",
+        )])
         .row([Button::callback(
             format!("Default Storefront: {sf} »"),
             b"settings:view:storefront",
@@ -288,46 +280,6 @@ fn lyricsporn_keyboard(has_url: bool) -> ferogram::tl::enums::ReplyMarkup {
     .into_markup()
 }
 
-fn render_stream_text(settings: &engine::settings::BotSettings) -> String {
-    let public_url = settings
-        .stream_public_url
-        .as_deref()
-        .map(|u| format!("<code>{}</code>", escape(u)))
-        .unwrap_or_else(|| "<i>Not configured</i>".to_owned());
-    format!(
-        "<b>Streaming Server Configuration</b><br/><br/>\
-• <b>Public URL:</b> {public_url}<br/>\
-• <b>Server Port:</b> <code>{}</code><br/><br/>\
-<b>About this setting:</b><br/>\
-Configures the built-in HTTP audio stream server for web-based track listening and preview links.<br/><br/>\
-<b>How to set Public URL:</b><br/>\
-<code>/settings stream_url &lt;http(s)://domain.com&gt;</code><br/>\
-<i>Or clear with:</i><br/>\
-<code>/settings stream_url clear</code><br/><br/>\
-<b>How to set Server Port:</b><br/>\
-<code>/settings stream_port &lt;1024-65535&gt;</code><br/><br/>\
-<b>Examples:</b><br/>\
-<code>/settings stream_url https://stream.example.com</code><br/>\
-<code>/settings stream_port 4444</code>",
-        settings.stream_server_port,
-    )
-}
-
-fn stream_keyboard(has_url: bool) -> ferogram::tl::enums::ReplyMarkup {
-    let mut kb = InlineKeyboard::new();
-    if has_url {
-        kb = kb.row([Button::callback(
-            "Clear Stream Public URL",
-            b"settings:clear:stream",
-        )]);
-    }
-    kb.row([
-        Button::callback("« Back to Catalog", b"settings:home"),
-        Button::callback("Close", b"settings:close"),
-    ])
-    .into_markup()
-}
-
 fn render_storefront_text(settings: &engine::settings::BotSettings) -> String {
     let current_sf = engine::settings::resolve_default_storefront(settings);
     format!(
@@ -410,10 +362,6 @@ pub(crate) async fn render_settings_view(
         SettingPage::Lyricsporn => (
             render_lyricsporn_text(&settings),
             lyricsporn_keyboard(settings.lyricsporn_api_url.is_some()),
-        ),
-        SettingPage::Stream => (
-            render_stream_text(&settings),
-            stream_keyboard(settings.stream_public_url.is_some()),
         ),
         SettingPage::Storefront => {
             let sf = engine::settings::resolve_default_storefront(&settings);
@@ -575,40 +523,6 @@ async fn subcommand_reply(state: Arc<BotState>, sub: &str, raw_value: &str) -> O
                 Some("Could not save the Lyricsporn API URL".to_owned())
             }
         }
-        "stream_url" | "stream" | "url" => {
-            if matches!(
-                normalized_value.as_str(),
-                "clear" | "none" | "remove" | "reset"
-            ) {
-                settings_store
-                    .set_setting("stream_public_url", serde_json::Value::Null)
-                    .await;
-                Some("Stream public URL cleared".to_owned())
-            } else if normalized_value.starts_with("http://")
-                || normalized_value.starts_with("https://")
-            {
-                let clean = raw_value.trim_end_matches('/');
-                settings_store
-                    .set_setting("stream_public_url", serde_json::json!(clean))
-                    .await;
-                Some(format!("Stream public URL set to: <code>{clean}</code>"))
-            } else {
-                Some(
-                    "Usage: <code>/settings stream_url &lt;http(s)://domain.com | clear&gt;</code>"
-                        .to_owned(),
-                )
-            }
-        }
-        "stream_port" | "port" => {
-            if let Ok(port) = raw_value.parse::<u16>() {
-                settings_store
-                    .set_setting("stream_server_port", serde_json::json!(port))
-                    .await;
-                Some(format!("Stream server port set to: <b>{port}</b>"))
-            } else {
-                Some("Usage: <code>/settings stream_port &lt;1024-65535&gt;</code>".to_owned())
-            }
-        }
         _ => None,
     }
 }
@@ -733,21 +647,6 @@ pub async fn callback(state: Arc<BotState>, query: CallbackQuery, action: Settin
                 .await;
             if let (Some(peer), Some(id)) = (peer, message_id) {
                 render_settings_view(&state, &peer, SettingPage::Lyricsporn, Some(id), None).await;
-            }
-        }
-        SettingsAction::ClearStreamUrl => {
-            state
-                .rip_deps
-                .settings()
-                .set_setting("stream_public_url", serde_json::Value::Null)
-                .await;
-            let _ = query
-                .answer()
-                .text("Stream public URL cleared")
-                .send(&state.client)
-                .await;
-            if let (Some(peer), Some(id)) = (peer, message_id) {
-                render_settings_view(&state, &peer, SettingPage::Stream, Some(id), None).await;
             }
         }
         SettingsAction::SetStorefront(sf) => {

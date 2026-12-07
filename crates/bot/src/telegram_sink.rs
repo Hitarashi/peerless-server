@@ -1,8 +1,8 @@
 use std::{path::Path, sync::Arc, time::Duration};
 
 use engine::orchestrator::deps::{
-    AlbumDetailsCaption, BoxFuture, ChatDelivery, ChatMessageRef, Delivery, DeliveryError,
-    DeliveryReceipt, DeliveryRejection, DumpMessageRef, DumpPublication, DumpPublish, TrackCaption,
+    BoxFuture, ChatDelivery, ChatMessageRef, Delivery, DeliveryError, DeliveryReceipt,
+    DeliveryRejection, DumpMessageRef, DumpPublication, DumpPublish, TrackCaption,
     UploadProgressCallback, ZipCaption,
 };
 use ferogram::{
@@ -146,25 +146,6 @@ fn render_zip_caption(caption: &ZipCaption) -> String {
     )
 }
 
-fn render_album_details_caption(caption: &AlbumDetailsCaption) -> String {
-    crate::caption::format_album_details_caption(&crate::caption::AlbumDetailsCaptionMetadata {
-        album: &caption.album,
-        artist: &caption.artist,
-        album_url: caption.album_url.as_deref(),
-        total_tracks: caption.total_tracks,
-        delivered_tracks: caption.delivered_tracks,
-        size_bytes: caption.size_bytes,
-        total_parts: caption.total_parts,
-        release_year: &caption.release_year,
-        genre: caption.genre.as_deref(),
-        record_label: caption.record_label.as_deref(),
-        is_partial: caption.is_partial,
-        user_name: caption.user_name.as_deref(),
-        user_id: caption.user_id,
-        codec: caption.codec.as_deref(),
-    })
-}
-
 fn prepare_media_caption(caption_html: &str) -> InputMessage {
     let msg = InputMessage::html(caption_html);
     let utf16_count = msg.text.encode_utf16().count();
@@ -182,11 +163,10 @@ fn prepare_media_caption(caption_html: &str) -> InputMessage {
 
 pub struct FerogramTelegramSink {
     client: Arc<ferogram::Client>,
-    dump_peer: PeerRef,
-    dump_peer_native_id: i64,
-    worker_pool: Option<Arc<stream::StreamWorkerPool>>,
+    channels: db::ChannelsRepository,
+    cached_dump: tokio::sync::Mutex<Option<(i64, PeerRef, i64)>>,
+    worker_pool: Option<Arc<crate::worker_pool::UploadWorkerPool>>,
     upload_slots: tokio::sync::Semaphore,
-    primary_upload_slot: Arc<tokio::sync::Semaphore>,
 }
 
 fn map_invocation(error: InvocationError) -> DeliveryError {
@@ -250,35 +230,75 @@ impl Drop for ProgressTaskGuard {
 impl FerogramTelegramSink {
     pub async fn new(
         client: Arc<ferogram::Client>,
-        dump_peer: PeerRef,
+        channels: db::ChannelsRepository,
     ) -> Result<Self, DeliveryError> {
-        let resolved = dump_peer
-            .clone()
-            .resolve(&client)
-            .await
-            .map_err(map_invocation)?;
-        let dump_peer_native_id = ferogram::PeerExt::bare_id(&resolved);
-        let resolvable_dump_peer = match &resolved {
-            ferogram::tl::enums::Peer::Channel(c) => {
-                PeerRef::from(-1_000_000_000_000 - c.channel_id)
-            }
-            _ => dump_peer,
-        };
         Ok(Self {
             client,
-            dump_peer: resolvable_dump_peer,
-            dump_peer_native_id,
+            channels,
+            cached_dump: tokio::sync::Mutex::new(None),
             worker_pool: None,
             upload_slots: tokio::sync::Semaphore::new(1),
-            primary_upload_slot: Arc::new(tokio::sync::Semaphore::new(1)),
         })
     }
 
-    pub fn with_worker_pool(mut self, pool: Arc<stream::StreamWorkerPool>) -> Self {
-        self.upload_slots = tokio::sync::Semaphore::new(pool.upload_session_count());
-        self.primary_upload_slot = pool.primary_upload_slot();
+    pub fn with_worker_pool(mut self, pool: Arc<crate::worker_pool::UploadWorkerPool>) -> Self {
+        self.upload_slots = tokio::sync::Semaphore::new(pool.upload_session_count().max(1));
         self.worker_pool = Some(pool);
         self
+    }
+
+    async fn resolve_dump_peer(&self) -> Result<(PeerRef, i64), DeliveryError> {
+        let channel_id = self
+            .channels
+            .music_channel_id()
+            .await
+            .map_err(|error| DeliveryError::Unavailable(format!("lookup music channel: {error}")))?
+            .ok_or_else(|| {
+                DeliveryError::Unavailable(
+                    "No music channel is configured. Ask an admin to run /addchannel <chat_id> music."
+                        .to_owned(),
+                )
+            })?;
+
+        {
+            let guard = self.cached_dump.lock().await;
+            if let Some((cached_id, ref peer, native_id)) = *guard
+                && cached_id == channel_id
+            {
+                return Ok((peer.clone(), native_id));
+            }
+        }
+
+        let peer_ref = PeerRef::from(channel_id);
+        let resolved = peer_ref
+            .clone()
+            .resolve(&self.client)
+            .await
+            .map_err(map_invocation)?;
+        let native_id = ferogram::PeerExt::bare_id(&resolved);
+        let resolvable = match &resolved {
+            ferogram::tl::enums::Peer::Channel(c) => {
+                PeerRef::from(-1_000_000_000_000 - c.channel_id)
+            }
+            _ => peer_ref,
+        };
+        if let Some(pool) = &self.worker_pool {
+            pool.warm_channel_peer(&resolvable).await;
+        }
+        *self.cached_dump.lock().await = Some((channel_id, resolvable.clone(), native_id));
+        Ok((resolvable, native_id))
+    }
+
+    fn require_worker_pool(&self) -> Result<&crate::worker_pool::UploadWorkerPool, DeliveryError> {
+        self.worker_pool
+            .as_deref()
+            .filter(|pool| pool.worker_count() > 0)
+            .ok_or_else(|| {
+                DeliveryError::Unavailable(
+                    "No upload swarm workers configured (STREAM_WORKER_BOT_TOKENS is required)"
+                        .to_owned(),
+                )
+            })
     }
 
     async fn upload_file(
@@ -343,36 +363,112 @@ impl FerogramTelegramSink {
         Ok(photo.file)
     }
 
-    async fn upload_thumbnail(
+    async fn upload_zip_to_dump_via_swarm(
         &self,
-        thumb_path: &str,
-    ) -> Result<ferogram::tl::enums::InputFile, DeliveryError> {
-        Self::upload_thumbnail_with_client(&self.client, thumb_path).await
-    }
-
-    async fn upload_zip_media(
-        &self,
+        dump_peer: &PeerRef,
         file_path: &str,
         thumb_path: Option<&str>,
+        caption_html: &str,
         on_upload_progress: Option<&UploadProgressCallback>,
-    ) -> Result<ferogram::tl::enums::InputMedia, DeliveryError> {
-        let uploaded =
-            Self::upload_file(&self.client, file_path, on_upload_progress, None, None).await?;
-        let mut media = uploaded.as_document_media();
-        if let Some(thumb_path) = thumb_path {
-            match self.upload_thumbnail(thumb_path).await {
-                Ok(thumb) => {
-                    if let ferogram::tl::enums::InputMedia::UploadedDocument(document) = &mut media
-                    {
-                        document.thumb = Some(thumb);
+    ) -> Result<DumpPublication, DeliveryError> {
+        let pool = self.require_worker_pool()?;
+        let mut last_error = None;
+
+        for attempt in 0..MAX_UPLOAD_ATTEMPTS {
+            let lease = pool.lease_upload_worker().map_err(|err| {
+                DeliveryError::Transient(format!("upload swarm unavailable: {err}"))
+            })?;
+            let worker_client = &lease.client;
+            let worker_id = Some(lease.worker_id);
+            let dc_id = Some(lease.home_dc);
+            let upload_result = Self::upload_file(
+                worker_client,
+                file_path,
+                on_upload_progress,
+                worker_id,
+                dc_id,
+            )
+            .await;
+
+            let uploaded = match upload_result {
+                Ok(res) => res,
+                Err(err) => {
+                    pool.mark_worker_slow(lease.worker_id, Duration::from_secs(120));
+                    tracing::warn!(attempt = attempt + 1, worker_id, dc_id, %err, "ZIP upload failed");
+                    last_error = Some(err);
+                    if attempt + 1 < MAX_UPLOAD_ATTEMPTS {
+                        continue;
+                    }
+                    return Err(last_error.unwrap());
+                }
+            };
+
+            let mut media = uploaded.as_document_media();
+            if let Some(thumb_path) = thumb_path {
+                match Self::upload_thumbnail_with_client(worker_client, thumb_path).await {
+                    Ok(thumb) => {
+                        if let ferogram::tl::enums::InputMedia::UploadedDocument(document) =
+                            &mut media
+                        {
+                            document.thumb = Some(thumb);
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "ZIP thumbnail upload failed; sending without");
                     }
                 }
-                Err(error) => {
-                    tracing::warn!(%error, "ZIP thumbnail upload failed; sending without");
-                }
             }
+
+            let send_res = telegram_request(
+                "message publication",
+                worker_client.send_message(
+                    dump_peer.clone(),
+                    prepare_media_caption(caption_html)
+                        .silent(true)
+                        .copy_media(media),
+                ),
+            )
+            .await;
+
+            let message = match send_res {
+                Ok(msg) => msg,
+                Err(err) => {
+                    tracing::warn!(
+                        attempt = attempt + 1,
+                        max_attempts = MAX_UPLOAD_ATTEMPTS,
+                        %err,
+                        "ZIP send_message to dump failed; retrying"
+                    );
+                    last_error = Some(err);
+                    if attempt + 1 < MAX_UPLOAD_ATTEMPTS {
+                        continue;
+                    }
+                    return Err(last_error.unwrap());
+                }
+            };
+
+            tracing::info!(
+                attempt = attempt + 1,
+                worker_id,
+                dc_id,
+                message_id = message.id(),
+                file_path,
+                "Upload published to dump"
+            );
+            let Some(document) = message.document() else {
+                return Err(DeliveryError::UnexpectedMedia);
+            };
+            let (file_id, file_unique_id) = Self::file_ids(&document);
+            return Ok(DumpPublication {
+                message: DumpMessageRef::new(i64::from(message.id())),
+                file_id,
+                file_unique_id,
+            });
         }
-        Ok(media)
+
+        Err(last_error.unwrap_or_else(|| {
+            DeliveryError::Transient("All worker upload attempts failed".to_string())
+        }))
     }
 }
 
@@ -463,28 +559,17 @@ impl Delivery for FerogramTelegramSink {
                         DeliveryError::LocalIo(format!("duration out of range: {error}"))
                     })?;
 
+                    let (dump_peer, dump_peer_native_id) = self.resolve_dump_peer().await?;
+                    let pool = self.require_worker_pool()?;
                     let mut last_error = None;
 
                     for attempt in 0..MAX_UPLOAD_ATTEMPTS {
-                        let lease = if attempt == MAX_UPLOAD_ATTEMPTS - 1 {
-                            None
-                        } else {
-                            self.worker_pool
-                                .as_ref()
-                                .and_then(|pool| pool.lease_upload_worker().ok())
-                        };
-                        let worker_client =
-                            lease.as_ref().map(|l| &l.client).unwrap_or(&self.client);
-                        let _primary_slot = if lease.is_none() {
-                            Some(self.primary_upload_slot.acquire().await.map_err(|_| {
-                                DeliveryError::Unavailable("primary upload limiter closed".into())
-                            })?)
-                        } else {
-                            None
-                        };
-
-                        let worker_id = lease.as_ref().map(|l| l.worker_id);
-                        let dc_id = lease.as_ref().map(|l| l.home_dc);
+                        let lease = pool.lease_upload_worker().map_err(|err| {
+                            DeliveryError::Transient(format!("upload swarm unavailable: {err}"))
+                        })?;
+                        let worker_client = &lease.client;
+                        let worker_id = Some(lease.worker_id);
+                        let dc_id = Some(lease.home_dc);
                         let upload_result = Self::upload_file(
                             worker_client,
                             &file_path,
@@ -498,12 +583,7 @@ impl Delivery for FerogramTelegramSink {
                             Ok(res) => res,
                             Err(err) => {
                                 let mapped = err;
-                                if let (Some(pool), Some(lease)) = (&self.worker_pool, &lease) {
-                                    pool.mark_worker_slow(
-                                        lease.worker_id,
-                                        Duration::from_secs(120),
-                                    );
-                                }
+                                pool.mark_worker_slow(lease.worker_id, Duration::from_secs(120));
                                 tracing::warn!(attempt = attempt + 1, worker_id, dc_id, %mapped, "Track audio upload failed");
                                 last_error = Some(mapped);
                                 if attempt + 1 < MAX_UPLOAD_ATTEMPTS {
@@ -529,7 +609,7 @@ impl Delivery for FerogramTelegramSink {
                         let send_res = telegram_request(
                             "message publication",
                             worker_client.send_message(
-                                self.dump_peer.clone(),
+                                dump_peer.clone(),
                                 prepare_media_caption(&caption_html)
                                     .silent(true)
                                     .copy_media(media),
@@ -557,11 +637,11 @@ impl Delivery for FerogramTelegramSink {
                         };
 
                         if message.peer_id().map(ferogram::PeerExt::bare_id)
-                            != Some(self.dump_peer_native_id)
+                            != Some(dump_peer_native_id)
                         {
                             return Err(DeliveryError::Unavailable(format!(
                                 "dump upload landed in unexpected peer (expected {}, got {:?})",
-                                self.dump_peer_native_id,
+                                dump_peer_native_id,
                                 message.peer_id().map(ferogram::PeerExt::bare_id)
                             )));
                         }
@@ -600,129 +680,16 @@ impl Delivery for FerogramTelegramSink {
                     caption,
                     on_upload_progress,
                 } => {
+                    let (dump_peer, _) = self.resolve_dump_peer().await?;
                     let caption_html = render_zip_caption(&caption);
-                    let mut last_error = None;
-
-                    for attempt in 0..MAX_UPLOAD_ATTEMPTS {
-                        let lease = if attempt == MAX_UPLOAD_ATTEMPTS - 1 {
-                            None
-                        } else {
-                            self.worker_pool
-                                .as_ref()
-                                .and_then(|pool| pool.lease_upload_worker().ok())
-                        };
-                        let worker_client =
-                            lease.as_ref().map(|l| &l.client).unwrap_or(&self.client);
-                        let _primary_slot = if lease.is_none() {
-                            Some(self.primary_upload_slot.acquire().await.map_err(|_| {
-                                DeliveryError::Unavailable("primary upload limiter closed".into())
-                            })?)
-                        } else {
-                            None
-                        };
-
-                        let worker_id = lease.as_ref().map(|l| l.worker_id);
-                        let dc_id = lease.as_ref().map(|l| l.home_dc);
-                        let upload_result = Self::upload_file(
-                            worker_client,
-                            &file_path,
-                            on_upload_progress.as_ref(),
-                            worker_id,
-                            dc_id,
-                        )
-                        .await;
-
-                        let uploaded = match upload_result {
-                            Ok(res) => res,
-                            Err(err) => {
-                                let mapped = err;
-                                if let (Some(pool), Some(lease)) = (&self.worker_pool, &lease) {
-                                    pool.mark_worker_slow(
-                                        lease.worker_id,
-                                        Duration::from_secs(120),
-                                    );
-                                }
-                                tracing::warn!(attempt = attempt + 1, worker_id, dc_id, %mapped, "ZIP upload failed");
-                                last_error = Some(mapped);
-                                if attempt + 1 < MAX_UPLOAD_ATTEMPTS {
-                                    continue;
-                                } else {
-                                    return Err(last_error.unwrap());
-                                }
-                            }
-                        };
-
-                        let mut media = uploaded.as_document_media();
-                        if let Some(thumb_path) = thumb_path.as_deref() {
-                            match Self::upload_thumbnail_with_client(worker_client, thumb_path)
-                                .await
-                            {
-                                Ok(thumb) => {
-                                    if let ferogram::tl::enums::InputMedia::UploadedDocument(
-                                        document,
-                                    ) = &mut media
-                                    {
-                                        document.thumb = Some(thumb);
-                                    }
-                                }
-                                Err(error) => {
-                                    tracing::warn!(%error, "ZIP thumbnail upload failed; sending without");
-                                }
-                            }
-                        }
-
-                        let send_res = telegram_request(
-                            "message publication",
-                            worker_client.send_message(
-                                self.dump_peer.clone(),
-                                prepare_media_caption(&caption_html)
-                                    .silent(true)
-                                    .copy_media(media),
-                            ),
-                        )
-                        .await;
-
-                        let message = match send_res {
-                            Ok(msg) => msg,
-                            Err(err) => {
-                                let mapped = err;
-                                tracing::warn!(
-                                    attempt = attempt + 1,
-                                    max_attempts = MAX_UPLOAD_ATTEMPTS,
-                                    %mapped,
-                                    "ZIP send_message to dump failed; retrying"
-                                );
-                                last_error = Some(mapped);
-                                if attempt + 1 < MAX_UPLOAD_ATTEMPTS {
-                                    continue;
-                                } else {
-                                    return Err(last_error.unwrap());
-                                }
-                            }
-                        };
-
-                        tracing::info!(
-                            attempt = attempt + 1,
-                            worker_id,
-                            dc_id,
-                            message_id = message.id(),
-                            file_path,
-                            "Upload published to dump"
-                        );
-                        let Some(document) = message.document() else {
-                            return Err(DeliveryError::UnexpectedMedia);
-                        };
-                        let (file_id, file_unique_id) = Self::file_ids(&document);
-                        return Ok(DumpPublication {
-                            message: DumpMessageRef::new(i64::from(message.id())),
-                            file_id,
-                            file_unique_id,
-                        });
-                    }
-
-                    Err(last_error.unwrap_or_else(|| {
-                        DeliveryError::Transient("All worker upload attempts failed".to_string())
-                    }))
+                    self.upload_zip_to_dump_via_swarm(
+                        &dump_peer,
+                        &file_path,
+                        thumb_path.as_deref(),
+                        &caption_html,
+                        on_upload_progress.as_ref(),
+                    )
+                    .await
                 }
             }
         })
@@ -756,10 +723,10 @@ impl Delivery for FerogramTelegramSink {
                                 "reply message id out of range: {error}"
                             ))
                         })?;
+                    let (dump_peer, _) = self.resolve_dump_peer().await?;
                     let source = telegram_request(
                         "dump message lookup",
-                        self.client
-                            .get_messages(self.dump_peer.clone(), &[source_id]),
+                        self.client.get_messages(dump_peer, &[source_id]),
                     )
                     .await?
                     .into_iter()
@@ -801,67 +768,34 @@ impl Delivery for FerogramTelegramSink {
                             "destination chat id cannot be 0".to_string(),
                         ));
                     }
-                    let _upload_slot =
-                        self.upload_slots.acquire().await.map_err(|_| {
+                    let (dump_peer, _) = self.resolve_dump_peer().await?;
+                    let published = {
+                        let _upload_slot = self.upload_slots.acquire().await.map_err(|_| {
                             DeliveryError::Unavailable("upload limiter closed".into())
                         })?;
-                    let _primary_slot = self.primary_upload_slot.acquire().await.map_err(|_| {
-                        DeliveryError::Unavailable("primary upload limiter closed".into())
-                    })?;
-                    let media = self
-                        .upload_zip_media(
+                        self.upload_zip_to_dump_via_swarm(
+                            &dump_peer,
                             &file_path,
                             thumb_path.as_deref(),
+                            &caption_html,
                             on_upload_progress.as_ref(),
                         )
-                        .await?;
-                    let message = telegram_request(
-                        "message publication",
-                        self.client.send_message(
-                            PeerRef::from(destination.id()),
-                            prepare_media_caption(&caption_html).copy_media(media),
-                        ),
-                    )
-                    .await?;
-                    Ok(DeliveryReceipt::Message(ChatMessageRef::new(i64::from(
-                        message.id(),
-                    ))))
+                        .await?
+                    };
+                    let copy_res = self
+                        .deliver_to_chat(ChatDelivery::DumpCopy {
+                            destination,
+                            source: published.message,
+                            reply_to: None,
+                            silent: false,
+                        })
+                        .await;
+                    let _ = self.retract_dump(&[published.message]).await;
+                    copy_res
                 }
-                ChatDelivery::Photo {
-                    destination,
-                    image_bytes,
-                    caption,
-                } => {
-                    let caption_html = render_album_details_caption(&caption);
-                    if destination.id() == 0 {
-                        return Err(DeliveryError::Unavailable(
-                            "destination chat id cannot be 0".to_string(),
-                        ));
-                    }
-                    let _upload_slot =
-                        self.upload_slots.acquire().await.map_err(|_| {
-                            DeliveryError::Unavailable("upload limiter closed".into())
-                        })?;
-                    let _primary_slot = self.primary_upload_slot.acquire().await.map_err(|_| {
-                        DeliveryError::Unavailable("primary upload limiter closed".into())
-                    })?;
-                    let uploaded = telegram_request(
-                        "cover upload",
-                        self.client
-                            .upload(std::io::Cursor::new(image_bytes), "cover.jpg"),
-                    )
-                    .await?;
-                    let media = uploaded.as_photo_media();
-                    telegram_request(
-                        "message publication",
-                        self.client.send_message(
-                            PeerRef::from(destination.id()),
-                            prepare_media_caption(&caption_html).copy_media(media),
-                        ),
-                    )
-                    .await?;
-                    Ok(DeliveryReceipt::PreviewDelivered)
-                }
+                ChatDelivery::Photo { .. } => Err(DeliveryError::Rejected(
+                    DeliveryRejection::Other("cover photo preview disabled".to_owned()),
+                )),
             }
         })
     }
@@ -876,9 +810,10 @@ impl Delivery for FerogramTelegramSink {
             let source_id = i32::try_from(source.id()).map_err(|error| {
                 DeliveryError::LocalIo(format!("source message id out of range: {error}"))
             })?;
+            let (dump_peer, _) = self.resolve_dump_peer().await?;
             let message = self
                 .client
-                .get_messages(self.dump_peer.clone(), &[source_id])
+                .get_messages(dump_peer, &[source_id])
                 .await
                 .map_err(map_invocation)?
                 .into_iter()
@@ -920,9 +855,10 @@ impl Delivery for FerogramTelegramSink {
             if ids.is_empty() {
                 return Ok(());
             }
+            let (dump_peer, _) = self.resolve_dump_peer().await?;
             let messages = self
                 .client
-                .get_messages(self.dump_peer.clone(), &ids)
+                .get_messages(dump_peer, &ids)
                 .await
                 .map_err(map_invocation)?;
             let mut first_error = None;

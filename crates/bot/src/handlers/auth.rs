@@ -22,6 +22,7 @@ pub(crate) enum TargetResult {
         name: String,
         is_user: bool,
     },
+    PendingUsername(String),
     UnresolvedReply,
     InvalidArg,
     None,
@@ -199,18 +200,20 @@ pub(crate) async fn resolve_target(
                 is_user: id > 0,
             };
         }
-        if text.starts_with('@')
-            && let Ok(peer) = state
+        if let Some(uname) = db::normalize_username(text) {
+            if let Ok(peer) = state
                 .client
-                .resolve(PeerRef::Username(text.to_owned()))
+                .resolve(PeerRef::Username(format!("@{uname}")))
                 .await
-        {
-            let (id, user) = peer_id(&peer);
-            return TargetResult::Ok {
-                id,
-                name: text.to_owned(),
-                is_user: user,
-            };
+            {
+                let (id, user) = peer_id(&peer);
+                return TargetResult::Ok {
+                    id,
+                    name: format!("@{uname}"),
+                    is_user: user,
+                };
+            }
+            return TargetResult::PendingUsername(uname);
         }
 
         return TargetResult::InvalidArg;
@@ -240,45 +243,83 @@ pub(crate) async fn authorize(msg: ferogram::update::IncomingMessage, state: Arc
     if !state.auth.is_admin(sender) {
         return;
     }
-    let (id, name, is_user) = match resolve_target(&msg, &state).await {
-        TargetResult::Ok { id, name, is_user } => (id, name, is_user),
+    let role = if msg
+        .text()
+        .and_then(|t| t.split_whitespace().nth(2))
+        .is_some_and(|r| r.eq_ignore_ascii_case("admin"))
+    {
+        "admin"
+    } else {
+        "user"
+    };
+    match resolve_target(&msg, &state).await {
+        TargetResult::Ok { id, name, is_user } => {
+            let link = super::peer_link(&name, id);
+            match state
+                .auth
+                .allow_target(db::UserTarget::Id(id), Some(&name), role, sender)
+                .await
+            {
+                Ok(new) => {
+                    let word = if new { "Authorized" } else { "Updated" };
+                    let kind = if is_user { "User" } else { "Group" };
+                    let role_note = if role == "admin" { " [admin]" } else { "" };
+                    let text = format!(
+                        "✓ <b>{word} {kind}{role_note}:</b> {} <a href=\"{link}\">{}</a> (<code>{id}</code>)",
+                        if is_user { "👤" } else { "👥" },
+                        escape(&name)
+                    );
+                    let _ = msg
+                        .reply(InputMessage::html(parse_dynamic_html(&text)))
+                        .await;
+                }
+                Err(error) => tracing::error!(%error, "authorization failed"),
+            }
+        }
+        TargetResult::PendingUsername(uname) => {
+            let display = format!("@{uname}");
+            match state
+                .auth
+                .allow_target(
+                    db::UserTarget::Username(uname),
+                    Some(&display),
+                    role,
+                    sender,
+                )
+                .await
+            {
+                Ok(new) => {
+                    let word = if new { "Authorized" } else { "Updated" };
+                    let role_note = if role == "admin" { " [admin]" } else { "" };
+                    let text = format!(
+                        "✓ <b>{word} User{role_note}:</b> 👤 <code>{}</code> (will bind on first DM)",
+                        escape(&display)
+                    );
+                    let _ = msg
+                        .reply(InputMessage::html(parse_dynamic_html(&text)))
+                        .await;
+                }
+                Err(error) => tracing::error!(%error, "authorization failed"),
+            }
+        }
         TargetResult::UnresolvedReply => {
-            let text = "⚠️ <b>Could not resolve replied-to user.</b> Telegram did not provide sender information (the message may be deleted, privacy-protected, or inaccessible).<br/><br/>Please authorize explicitly by ID or username:<br/>• <code>/auth &lt;id | @username&gt;</code>";
+            let text = "⚠️ <b>Could not resolve replied-to user.</b> Telegram did not provide sender information (the message may be deleted, privacy-protected, or inaccessible).<br/><br/>Please authorize explicitly by ID or username:<br/>• <code>/allow &lt;id | @username&gt; [admin]</code>";
             let _ = msg
                 .reply(InputMessage::html(parse_dynamic_html(text)))
                 .await;
-            return;
         }
         TargetResult::InvalidArg => {
-            let text = "⚠️ <b>Invalid argument:</b> Please specify a valid numeric ID or @username.<br/><br/>• <code>/auth &lt;id | @username&gt;</code>";
+            let text = "⚠️ <b>Invalid argument:</b> Please specify a valid numeric ID or @username.<br/><br/>• <code>/allow &lt;id | @username&gt; [admin]</code>";
             let _ = msg
                 .reply(InputMessage::html(parse_dynamic_html(text)))
                 .await;
-            return;
         }
         TargetResult::None => {
-            let text = "<b>Authorization usage</b><br/><br/><blockquote>• Reply to a message with <code>/auth</code><br/>• <code>/auth &lt;id | @username&gt;</code><br/>• Send <code>/auth</code> inside a group to authorize the whole group</blockquote>";
+            let text = "<b>Authorization usage</b><br/><br/><blockquote>• Reply to a message with <code>/auth</code><br/>• <code>/allow &lt;id | @username&gt; [admin]</code><br/>• Send <code>/auth</code> inside a group to authorize the whole group</blockquote>";
             let _ = msg
                 .reply(InputMessage::html(parse_dynamic_html(text)))
                 .await;
-            return;
         }
-    };
-    let link = super::peer_link(&name, id);
-    match state.auth.authorize(id, Some(&name)).await {
-        Ok(new) => {
-            let word = if new { "Authorized" } else { "Updated" };
-            let kind = if is_user { "User" } else { "Group" };
-            let text = format!(
-                "✓ <b>{word} {kind}:</b> {} <a href=\"{link}\">{}</a> (<code>{id}</code>)",
-                if is_user { "👤" } else { "👥" },
-                escape(&name)
-            );
-            let _ = msg
-                .reply(InputMessage::html(parse_dynamic_html(&text)))
-                .await;
-        }
-        Err(error) => tracing::error!(%error, "authorization failed"),
     }
 }
 
@@ -286,6 +327,10 @@ pub fn register(dp: &mut Dispatcher, state: Arc<BotState>) {
     let auth_state = Arc::clone(&state);
     dp.on_message(filters::command("auth"), move |msg| {
         authorize(msg, Arc::clone(&auth_state))
+    });
+    let allow_state = Arc::clone(&state);
+    dp.on_message(filters::command("allow"), move |msg| {
+        authorize(msg, Arc::clone(&allow_state))
     });
 }
 

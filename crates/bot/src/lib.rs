@@ -14,6 +14,7 @@ pub mod rip_deps;
 pub mod spectrogram;
 pub mod telegram_retry;
 pub mod telegram_sink;
+pub mod worker_pool;
 
 use std::{
     sync::{Arc, OnceLock},
@@ -30,8 +31,8 @@ pub struct BotState {
     pub admin_id: i64,
     pub bot_id: i64,
     pub bot_username: Option<String>,
-    pub dump_channel_id: i64,
-    pub dump_peer: ferogram::PeerRef,
+    pub channels: db::ChannelsRepository,
+    pub worker_pool: Arc<worker_pool::UploadWorkerPool>,
 
     pub stats: Option<db::StatsRepository>,
 
@@ -39,13 +40,20 @@ pub struct BotState {
 
     pub started_at: Instant,
 
-    pub stream_engine: Option<Arc<stream::StreamEngine>>,
-
-    pub session_manager: Arc<db::SessionManager>,
-
-    pub app_key: String,
-
     pub tracks_repo: Arc<db::TracksRepository>,
+}
+
+impl BotState {
+    pub async fn music_dump_channel_id(&self) -> Option<i64> {
+        self.channels.music_channel_id().await.ok().flatten()
+    }
+
+    pub async fn music_dump_peer(&self) -> Result<ferogram::PeerRef, String> {
+        let id = self.music_dump_channel_id().await.ok_or_else(|| {
+            "No music channel is configured. Run /addchannel <chat_id> music first.".to_owned()
+        })?;
+        Ok(ferogram::PeerRef::from(id))
+    }
 }
 
 pub type SharedState = Arc<BotState>;

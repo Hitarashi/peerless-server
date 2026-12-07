@@ -8,8 +8,8 @@ use peerless_core::MAX_DOCUMENT_BYTES;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Album, DbError, DbPool, SettingsRow, Track, User,
-    schema::{albums, settings, tracks, users},
+    Album, Channel, DbError, DbPool, SettingsRow, Track, User,
+    schema::{albums, channels, settings, tracks, users},
 };
 
 const ARCHIVE_VERSION: u32 = 1;
@@ -40,14 +40,42 @@ struct Archive {
     tracks: Vec<TrackArchive>,
     #[serde(default, alias = "album_zips")]
     albums: Vec<AlbumArchive>,
+    #[serde(default)]
+    channels: Vec<ChannelArchive>,
     settings: SettingsArchive,
+}
+
+fn default_user_role() -> String {
+    "user".to_owned()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Serialize, Deserialize, Insertable)]
 #[diesel(table_name = users)]
 struct UserArchive {
-    telegram_id: i64,
+    telegram_id: Option<i64>,
+    #[serde(default)]
+    username: Option<String>,
     name: Option<String>,
+    #[serde(default = "default_user_role")]
+    role: String,
+    #[serde(default = "default_true")]
+    active: bool,
+    #[serde(default)]
+    added_by_tg_id: Option<i64>,
+    created_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Insertable)]
+#[diesel(table_name = channels)]
+struct ChannelArchive {
+    chat_id: i64,
+    purpose: String,
+    title: String,
+    enabled: bool,
     created_at: chrono::DateTime<chrono::Utc>,
 }
 
@@ -92,7 +120,23 @@ impl From<User> for UserArchive {
     fn from(row: User) -> Self {
         Self {
             telegram_id: row.telegram_id,
+            username: row.username,
             name: row.name,
+            role: row.role,
+            active: row.active,
+            added_by_tg_id: row.added_by_tg_id,
+            created_at: row.created_at,
+        }
+    }
+}
+
+impl From<Channel> for ChannelArchive {
+    fn from(row: Channel) -> Self {
+        Self {
+            chat_id: row.chat_id,
+            purpose: row.purpose,
+            title: row.title,
+            enabled: row.enabled,
             created_at: row.created_at,
         }
     }
@@ -176,6 +220,10 @@ impl DbDumpService {
             .select(Album::as_select())
             .load::<Album>(&mut *connection)
             .await?;
+        let channels = channels::table
+            .select(Channel::as_select())
+            .load::<Channel>(&mut *connection)
+            .await?;
         let settings = settings::table
             .select(SettingsRow::as_select())
             .first::<SettingsRow>(&mut *connection)
@@ -187,6 +235,7 @@ impl DbDumpService {
             users: users.into_iter().map(UserArchive::from).collect(),
             tracks: tracks.into_iter().map(TrackArchive::from).collect(),
             albums: albums.into_iter().map(AlbumArchive::from).collect(),
+            channels: channels.into_iter().map(ChannelArchive::from).collect(),
             settings: SettingsArchive::from(settings),
         };
         let json = serde_json::to_vec(&archive)
@@ -268,12 +317,21 @@ impl DbDumpService {
                 diesel::delete(albums::table)
                     .execute(&mut *transaction)
                     .await?;
+                diesel::delete(channels::table)
+                    .execute(&mut *transaction)
+                    .await?;
                 diesel::delete(users::table)
                     .execute(&mut *transaction)
                     .await?;
 
                 for row in archive.users {
                     diesel::insert_into(users::table)
+                        .values(row)
+                        .execute(&mut *transaction)
+                        .await?;
+                }
+                for row in archive.channels {
+                    diesel::insert_into(channels::table)
                         .values(row)
                         .execute(&mut *transaction)
                         .await?;

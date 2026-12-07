@@ -3,14 +3,19 @@ use diesel::prelude::*;
 use music::Codec;
 
 use crate::schema::{
-    albums, one_time_auth_codes, settings, tg_worker_sessions, tracks, user_sessions, users,
+    albums, channels, pending_invites, settings, tg_worker_sessions, tracks, users,
 };
 
 #[derive(Debug, Clone, Default, Queryable, Selectable)]
 #[diesel(table_name = users)]
 pub struct User {
-    pub telegram_id: i64,
+    pub id: i32,
+    pub telegram_id: Option<i64>,
+    pub username: Option<String>,
     pub name: Option<String>,
+    pub role: String,
+    pub active: bool,
+    pub added_by_tg_id: Option<i64>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -62,8 +67,12 @@ pub struct Album {
 #[derive(Debug, Clone, Insertable)]
 #[diesel(table_name = users)]
 pub struct NewUser<'a> {
-    pub telegram_id: i64,
+    pub telegram_id: Option<i64>,
+    pub username: Option<&'a str>,
     pub name: Option<&'a str>,
+    pub role: &'a str,
+    pub active: bool,
+    pub added_by_tg_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Insertable)]
@@ -91,52 +100,6 @@ pub struct NewAlbum<'a> {
 }
 
 #[derive(Debug, Clone, Queryable, Selectable)]
-#[diesel(table_name = user_sessions)]
-pub struct UserSession {
-    pub id: String,
-    pub telegram_id: i64,
-    pub refresh_token_hash: String,
-    pub client_name: Option<String>,
-    pub client_version: Option<String>,
-    pub device_name: Option<String>,
-    pub platform: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub last_active_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
-    pub revoked: bool,
-}
-
-#[derive(Debug, Clone, Insertable)]
-#[diesel(table_name = user_sessions)]
-pub struct NewUserSession<'a> {
-    pub id: &'a str,
-    pub telegram_id: i64,
-    pub refresh_token_hash: &'a str,
-    pub client_name: Option<&'a str>,
-    pub client_version: Option<&'a str>,
-    pub device_name: Option<&'a str>,
-    pub platform: Option<&'a str>,
-    pub expires_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Queryable, Selectable)]
-#[diesel(table_name = one_time_auth_codes)]
-pub struct OneTimeAuthCode {
-    pub code: String,
-    pub telegram_id: i64,
-    pub created_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Insertable)]
-#[diesel(table_name = one_time_auth_codes)]
-pub struct NewOneTimeAuthCode<'a> {
-    pub code: &'a str,
-    pub telegram_id: i64,
-    pub expires_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Queryable, Selectable)]
 #[diesel(table_name = tg_worker_sessions)]
 pub struct TgWorkerSession {
     pub bot_token_hash: String,
@@ -153,24 +116,48 @@ pub struct NewTgWorkerSession<'a> {
     pub updated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, Queryable, Selectable, Identifiable)]
-#[diesel(table_name = crate::schema::user_integrations)]
-#[diesel(primary_key(telegram_id, provider))]
-pub struct UserIntegration {
-    pub telegram_id: i64,
-    pub provider: String,
-    pub username: String,
-    pub encrypted_session_key: String,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+#[derive(Debug, Clone, Queryable, Selectable)]
+#[diesel(table_name = channels)]
+pub struct Channel {
+    pub id: i32,
+    pub chat_id: i64,
+    pub purpose: String,
+    pub title: String,
+    pub enabled: bool,
+    pub created_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Insertable, AsChangeset)]
-#[diesel(table_name = crate::schema::user_integrations)]
-pub struct NewUserIntegration<'a> {
-    pub telegram_id: i64,
-    pub provider: &'a str,
-    pub username: &'a str,
-    pub encrypted_session_key: &'a str,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+#[derive(Debug, Clone, Insertable)]
+#[diesel(table_name = channels)]
+pub struct NewChannel<'a> {
+    pub chat_id: i64,
+    pub purpose: &'a str,
+    pub title: &'a str,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Queryable, Selectable)]
+#[diesel(table_name = pending_invites)]
+pub struct PendingInvite {
+    pub id: i32,
+    pub user_tg_id: i64,
+    pub chat_id: i64,
+    pub purpose: String,
+    pub invite_link: String,
+    pub prompt_msg_id: Option<i32>,
+    pub command_msg_id: Option<i32>,
+    pub status: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Insertable)]
+#[diesel(table_name = pending_invites)]
+pub struct NewPendingInvite<'a> {
+    pub user_tg_id: i64,
+    pub chat_id: i64,
+    pub purpose: &'a str,
+    pub invite_link: &'a str,
+    pub prompt_msg_id: Option<i32>,
+    pub command_msg_id: Option<i32>,
+    pub status: &'a str,
 }

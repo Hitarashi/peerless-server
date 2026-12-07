@@ -155,20 +155,6 @@ fn from_row(row: SettingsRow) -> BotSettings {
         tracing::warn!(%error, "failed to decode stored settings; using defaults");
         default_settings()
     });
-    if settings.stream_public_url.is_none()
-        && let Some(val) = settings.extra.remove("stream_public_url")
-        && let Some(s) = val.as_str()
-    {
-        let trimmed = s.trim().trim_end_matches('/');
-        if !trimmed.is_empty() {
-            settings.stream_public_url = Some(trimmed.to_string());
-        }
-    }
-    if let Some(val) = settings.extra.remove("stream_server_port")
-        && let Some(port) = val.as_u64().and_then(|v| u16::try_from(v).ok())
-    {
-        settings.stream_server_port = port;
-    }
     settings.lyricsporn_api_url = settings
         .lyricsporn_api_url
         .as_deref()
@@ -185,12 +171,6 @@ fn canonical_key(key: &str) -> Option<&'static str> {
         "artist_rip_enabled" | "artistRipEnabled" => Some("artist_rip_enabled"),
         "txt_rip_enabled" | "txtRipEnabled" => Some("txt_rip_enabled"),
         "multi_link_rip_enabled" | "multiLinkRipEnabled" => Some("multi_link_rip_enabled"),
-        "stream_public_url" | "streamPublicUrl" | "stream_url" | "streamUrl" => {
-            Some("stream_public_url")
-        }
-        "stream_server_port" | "streamServerPort" | "stream_port" | "streamPort" => {
-            Some("stream_server_port")
-        }
         "lyricsporn_api_url" | "lyricspornApiUrl" | "lyricsporn_url" | "lyricspornUrl" => {
             Some("lyricsporn_api_url")
         }
@@ -230,27 +210,6 @@ fn apply_value(settings: &mut BotSettings, key: &str, value: &Value) -> bool {
             .as_bool()
             .map(|v| settings.multi_link_rip_enabled = v)
             .is_some(),
-        "stream_public_url" => {
-            if value.is_null() {
-                settings.stream_public_url = None;
-                true
-            } else if let Some(s) = value.as_str() {
-                let trimmed = s.trim().trim_end_matches('/');
-                if trimmed.is_empty() {
-                    settings.stream_public_url = None;
-                } else {
-                    settings.stream_public_url = Some(trimmed.to_string());
-                }
-                true
-            } else {
-                false
-            }
-        }
-        "stream_server_port" => value
-            .as_u64()
-            .and_then(|v| u16::try_from(v).ok())
-            .map(|v| settings.stream_server_port = v)
-            .is_some(),
         "lyricsporn_api_url" => {
             if value.is_null() {
                 settings.lyricsporn_api_url = None;
@@ -286,55 +245,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_canonical_key_stream_settings() {
-        assert_eq!(
-            canonical_key("stream_public_url"),
-            Some("stream_public_url")
-        );
-        assert_eq!(canonical_key("stream_url"), Some("stream_public_url"));
-        assert_eq!(canonical_key("streamUrl"), Some("stream_public_url"));
-        assert_eq!(
-            canonical_key("stream_server_port"),
-            Some("stream_server_port")
-        );
-        assert_eq!(canonical_key("stream_port"), Some("stream_server_port"));
-    }
-
-    #[test]
-    fn test_apply_value_stream_settings() {
+    fn test_apply_value_storefront_settings() {
         let mut settings = default_settings();
-        assert_eq!(settings.stream_public_url, None);
-
-        assert!(apply_value(
-            &mut settings,
-            "stream_public_url",
-            &json!("http://192.168.0.6:4444/")
-        ));
-        assert_eq!(
-            settings.stream_public_url,
-            Some("http://192.168.0.6:4444".to_string())
-        );
-
-        assert!(apply_value(
-            &mut settings,
-            "stream_public_url",
-            &serde_json::Value::Null
-        ));
-        assert_eq!(settings.stream_public_url, None);
-
-        assert!(apply_value(
-            &mut settings,
-            "stream_public_url",
-            &json!("   ")
-        ));
-        assert_eq!(settings.stream_public_url, None);
-
-        assert!(apply_value(
-            &mut settings,
-            "stream_server_port",
-            &json!(8080)
-        ));
-        assert_eq!(settings.stream_server_port, 8080);
 
         assert_eq!(canonical_key("storefront"), Some("default_storefront"));
         assert_eq!(
@@ -367,25 +279,5 @@ mod tests {
             &json!("12")
         ));
         assert_eq!(settings.default_storefront, "gb");
-    }
-
-    #[test]
-    fn test_from_row_recovers_stream_url_from_extra() {
-        let mut raw_data = serde_json::Map::new();
-        raw_data.insert(
-            "stream_public_url".to_string(),
-            json!("http://192.168.0.6:4444"),
-        );
-        let row = SettingsRow {
-            id: 1,
-            data: serde_json::Value::Object(raw_data),
-            updated_at: chrono::Utc::now(),
-        };
-
-        let parsed = from_row(row);
-        assert_eq!(
-            parsed.stream_public_url,
-            Some("http://192.168.0.6:4444".to_string())
-        );
     }
 }

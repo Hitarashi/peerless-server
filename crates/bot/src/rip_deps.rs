@@ -69,7 +69,7 @@ pub struct RipDeps {
 impl RipDeps {
     pub async fn new(
         client: Arc<ferogram::Client>,
-        dump_peer: ferogram::PeerRef,
+        channels: db::ChannelsRepository,
         tracks: db::TracksRepository,
         settings: Arc<db::SettingsStore>,
         database: db::DbPool,
@@ -93,7 +93,7 @@ impl RipDeps {
         };
         let bot_settings = settings.get_settings();
         let default_storefront = engine::settings::resolve_default_storefront(&bot_settings);
-        let sink = FerogramTelegramSink::new(client, dump_peer).await?;
+        let sink = FerogramTelegramSink::new(client, channels).await?;
         let albums = db::AlbumsRepository::new(database.clone());
 
         Ok(Self {
@@ -106,7 +106,7 @@ impl RipDeps {
         })
     }
 
-    pub fn with_worker_pool(mut self, pool: Arc<stream::StreamWorkerPool>) -> Self {
+    pub fn with_worker_pool(mut self, pool: Arc<crate::worker_pool::UploadWorkerPool>) -> Self {
         self.sink = self.sink.with_worker_pool(pool);
         self
     }

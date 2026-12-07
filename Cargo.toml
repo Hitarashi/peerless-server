@@ -7,8 +7,6 @@ members = [
     "crates/apple",
     "crates/db",
     "crates/media",
-    "crates/stream",
-    "crates/server",
     "crates/bot",
 ]
 
@@ -52,7 +50,6 @@ sha2 = "0.11"
 sha1 = "0.10"
 # todo)) update sha1 to 0.11 when rsa updates to 0.10
 rsa = { version = "0.9", features = ["sha1", "getrandom"] }
-md-5 = "0.11"
 aes = "0.9"
 cbc = { version = "0.2", features = ["alloc"] }
 ctr = "0.10"
@@ -68,14 +65,8 @@ id3 = "1"
 font8x8 = "0.3"
 mp4-track = "=0.1.0"
 temari = { git = "https://github.com/WorldObservationLog/Temari" }
-moka = { version = "0.12", features = ["future", "sync"] }
 parking_lot = "0.12"
 aes-gcm = "0.11"
-axum = { version = "0.8", features = ["ws"] }
-tower = "0.5"
-tower-http = { version = "0.7", features = ["trace"] }
-utoipa = { version = "6", features = ["axum_extras", "chrono", "yaml"] }
-hmac = "0.13"
 
 [workspace.lints.rust]
 dead_code = "deny"

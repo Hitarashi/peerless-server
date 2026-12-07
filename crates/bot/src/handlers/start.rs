@@ -5,7 +5,8 @@ use ferogram::{InputMessage, filters, filters::Dispatcher};
 use crate::{BotState, html::parse_dynamic_html};
 
 const WELCOME: &str = "<b>Welcome to Peerless</b><br/><br/>\
-Send <code>/get &lt;link&gt;</code> to download primary audio and optional Dolby Atmos.<br/><br/>\
+Send <code>/get &lt;link&gt;</code> to download primary audio and optional Dolby Atmos.<br/>\
+Use <code>/connect</code> in private chat to connect MultiBox to your registered channels.<br/><br/>\
 Use <code>/help</code> for commands. Audio requested in a group is delivered to your private chat.";
 
 const UNAUTHORIZED: &str = "! <b>Welcome to Peerless</b><br/><br/>\

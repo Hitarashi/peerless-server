@@ -7,6 +7,7 @@ pub(crate) mod get;
 mod help;
 mod index;
 mod info;
+pub mod multibox;
 mod ping;
 mod report;
 mod revoke;
@@ -16,7 +17,6 @@ mod spec;
 mod start;
 mod stats;
 mod status;
-pub(crate) mod stream;
 
 #[path = "../callbacks.rs"]
 mod callbacks;
@@ -95,6 +95,47 @@ pub(crate) fn peer_link(name: &str, id: i64) -> String {
     }
 }
 
+pub async fn dispatch_update(
+    state: Arc<BotState>,
+    dispatcher: Arc<Dispatcher>,
+    update: ferogram::Update,
+) {
+    match update {
+        ferogram::Update::JoinRequest(req) => {
+            multibox::handle_join_request(state, req).await;
+        }
+        ferogram::Update::NewMessage(ref msg) | ferogram::Update::MessageEdited(ref msg) => {
+            let chat_id = marked_chat_id(msg);
+            if chat_id < 0
+                && state
+                    .channels
+                    .is_registered_channel(chat_id)
+                    .await
+                    .unwrap_or(false)
+            {
+                return;
+            }
+            if msg.is_private()
+                && let Some(sender) = msg.sender_user_id()
+                && !state.auth.is_admin(sender)
+                && msg.text().is_some_and(|t| t.trim_start().starts_with('/'))
+            {
+                let username = msg
+                    .sender_user()
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|u| u.username().map(str::to_owned));
+                let _ = state.auth.resolve_actor(sender, username.as_deref()).await;
+            }
+            dispatcher.dispatch(update).await;
+        }
+        other => {
+            dispatcher.dispatch(other).await;
+        }
+    }
+}
+
 pub fn register(dp: &mut Dispatcher, state: Arc<BotState>) {
     start::register(dp, Arc::clone(&state));
     help::register(dp, Arc::clone(&state));
@@ -114,7 +155,7 @@ pub fn register(dp: &mut Dispatcher, state: Arc<BotState>) {
     backup::register(dp, Arc::clone(&state));
     report::register(dp, Arc::clone(&state));
     search::register(dp, Arc::clone(&state));
-    stream::register(dp, Arc::clone(&state));
+    multibox::register(dp, Arc::clone(&state));
 
     let callback_state = Arc::clone(&state);
     dp.on_callback_query(filters::all::<CallbackQuery>(), move |query| {

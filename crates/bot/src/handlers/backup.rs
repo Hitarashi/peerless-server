@@ -123,7 +123,10 @@ async fn export(state: Arc<BotState>, msg: ferogram::update::IncomingMessage) {
         .ok();
 
     let dump = db::DbDumpService::new(state.db_client.clone());
-    let result = dump.export_dump_for_channel(state.dump_channel_id).await;
+    let result = match state.music_dump_channel_id().await {
+        Some(channel_id) => dump.export_dump_for_channel(channel_id).await,
+        None => dump.export_dump().await,
+    };
     let (buffer, stats, _) = match result {
         Ok(ok) => ok,
         Err(error) => {
@@ -343,10 +346,11 @@ async fn restore_archive(
     let restore_result = match download_document(state, &doc, &tmp).await {
         Ok(bytes) => {
             let dump = db::DbDumpService::new(state.db_client.clone());
-            match dump
-                .import_dump_for_channel(&bytes, state.dump_channel_id)
-                .await
-            {
+            let import_res = match state.music_dump_channel_id().await {
+                Some(channel_id) => dump.import_dump_for_channel(&bytes, channel_id).await,
+                None => dump.import_dump(&bytes).await,
+            };
+            match import_res {
                 Ok(stats) => state
                     .rip_deps
                     .settings()

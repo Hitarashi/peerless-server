@@ -20,6 +20,18 @@ pub struct WorkerSessionStore {
     cipher: Option<Aes256Gcm>,
 }
 
+pub fn hash_token(token: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(token.trim().as_bytes());
+    let hash = hasher.finalize();
+    let mut s = String::with_capacity(64);
+    for byte in hash {
+        use std::fmt::Write;
+        let _ = write!(s, "{byte:02x}");
+    }
+    s
+}
+
 impl WorkerSessionStore {
     pub fn new(pool: DbPool, secret_key: Option<&str>) -> Self {
         let cipher = secret_key.and_then(|key_str| {

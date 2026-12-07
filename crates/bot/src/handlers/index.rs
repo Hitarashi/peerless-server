@@ -10,7 +10,7 @@ use std::{
 
 use engine::{Codec, orchestrator::deps::SaveTrackInput};
 use ferogram::{
-    InputMessage,
+    InputMessage, PeerRef,
     filters::{self, Dispatcher},
     media::Document,
 };
@@ -176,6 +176,7 @@ async fn index_dump_channel(
     state: &BotState,
     on_progress: &(dyn Fn(u64, u64) + Send + Sync),
 ) -> Result<IndexSummary, String> {
+    let dump_peer = state.music_dump_peer().await?;
     let started = Instant::now();
     let mut scanned = 0;
     let mut synced = 0;
@@ -185,13 +186,13 @@ async fn index_dump_channel(
 
     let probe = state
         .client
-        .send_message(state.dump_peer.clone(), InputMessage::text("Indexing"))
+        .send_message(dump_peer.clone(), InputMessage::text("Indexing"))
         .await
         .map_err(|error| error.to_string())?;
     let max_id = probe.id();
     if let Ok(messages) = state
         .client
-        .get_messages(state.dump_peer.clone(), &[max_id])
+        .get_messages(dump_peer.clone(), &[max_id])
         .await
         && let Some(message) = messages.first()
     {
@@ -201,7 +202,7 @@ async fn index_dump_channel(
     let mut end = max_id - 1;
     while end >= 1 {
         let ids = batch_ids(end, INDEX_BATCH_SIZE);
-        let messages = get_messages_with_retry(state, &ids, end).await?;
+        let messages = get_messages_with_retry(state, &dump_peer, &ids, end).await?;
         for message in messages {
             scanned += 1;
             let Some(document) = message.media().and_then(Document::from_media) else {
@@ -309,16 +310,13 @@ async fn index_dump_channel(
 
 async fn get_messages_with_retry(
     state: &BotState,
+    dump_peer: &PeerRef,
     ids: &[i32],
     batch_end: i32,
 ) -> Result<Vec<ferogram::update::IncomingMessage>, String> {
     let mut last_error = String::new();
     for retry_index in 0..INDEX_BATCH_RETRIES {
-        match state
-            .client
-            .get_messages(state.dump_peer.clone(), ids)
-            .await
-        {
+        match state.client.get_messages(dump_peer.clone(), ids).await {
             Ok(messages) => return Ok(messages),
             Err(error) => {
                 last_error = error.to_string();

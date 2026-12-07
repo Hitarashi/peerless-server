@@ -48,6 +48,15 @@ async fn handle_command(state: Arc<BotState>, msg: ferogram::update::IncomingMes
 
     let caller_is_admin = state.auth.is_admin(caller_id);
 
+    if state.music_dump_channel_id().await.is_none() {
+        reply(
+            &msg,
+            "⚠️ <b>No music channel is configured.</b><br/>Ask an admin to register one with <code>/addchannel &lt;chat_id&gt; music</code>.",
+        )
+        .await;
+        return;
+    }
+
     let parsed = input::parse_message(&state.client, &msg, chat, false).await;
     if parsed.items.is_empty() {
         reply(&msg, gates::usage(caller_is_admin)).await;

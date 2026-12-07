@@ -1,7 +1,12 @@
 diesel::table! {
-    users (telegram_id) {
-        telegram_id -> BigInt,
+    users (id) {
+        id -> Integer,
+        telegram_id -> Nullable<BigInt>,
+        username -> Nullable<Text>,
         name -> Nullable<Text>,
+        role -> Varchar,
+        active -> Bool,
+        added_by_tg_id -> Nullable<BigInt>,
         created_at -> Timestamptz,
     }
 }
@@ -44,31 +49,6 @@ diesel::table! {
 }
 
 diesel::table! {
-    user_sessions (id) {
-        id -> Text,
-        telegram_id -> BigInt,
-        refresh_token_hash -> Text,
-        client_name -> Nullable<Text>,
-        client_version -> Nullable<Text>,
-        device_name -> Nullable<Text>,
-        platform -> Nullable<Text>,
-        created_at -> Timestamptz,
-        last_active_at -> Timestamptz,
-        expires_at -> Timestamptz,
-        revoked -> Bool,
-    }
-}
-
-diesel::table! {
-    one_time_auth_codes (code) {
-        code -> Varchar,
-        telegram_id -> BigInt,
-        created_at -> Timestamptz,
-        expires_at -> Timestamptz,
-    }
-}
-
-diesel::table! {
     tg_worker_sessions (bot_token_hash) {
         bot_token_hash -> Varchar,
         session_data -> Text,
@@ -78,13 +58,27 @@ diesel::table! {
 }
 
 diesel::table! {
-    user_integrations (telegram_id, provider) {
-        telegram_id -> BigInt,
-        provider -> Varchar,
-        username -> Text,
-        encrypted_session_key -> Text,
+    channels (id) {
+        id -> Integer,
+        chat_id -> BigInt,
+        purpose -> Varchar,
+        title -> Text,
+        enabled -> Bool,
         created_at -> Timestamptz,
-        updated_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
+    pending_invites (id) {
+        id -> Integer,
+        user_tg_id -> BigInt,
+        chat_id -> BigInt,
+        purpose -> Varchar,
+        invite_link -> Text,
+        prompt_msg_id -> Nullable<Integer>,
+        command_msg_id -> Nullable<Integer>,
+        status -> Varchar,
+        created_at -> Timestamptz,
     }
 }
 
@@ -93,8 +87,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     tracks,
     settings,
     albums,
-    user_sessions,
-    one_time_auth_codes,
     tg_worker_sessions,
-    user_integrations
+    channels,
+    pending_invites,
 );

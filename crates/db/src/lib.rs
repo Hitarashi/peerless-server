@@ -12,40 +12,31 @@ use rustls_platform_verifier::ConfigVerifierExt as _;
 
 mod albums;
 mod auth;
+mod channels;
 mod migrations;
 mod models;
-mod playlists;
 mod schema;
-mod session;
 mod settings;
 mod tracks;
 mod worker_session;
 
-pub mod crypto;
 pub mod dump;
-pub mod integrations;
 mod stats;
 
 pub use albums::AlbumsRepository;
-pub use auth::{Auth, AuthedPeer};
-pub use crypto::CryptoCipher;
+pub use auth::{Auth, AuthedPeer, UserTarget, normalize_username, parse_user_target};
+pub use channels::{ChannelsRepository, VALID_PURPOSES, normalize_purpose};
 pub use dump::{DbDumpService, DumpStats, RestoreStats};
 pub use migrations::migrate;
 pub use models::{
-    Album, NewAlbum, NewUserIntegration, OneTimeAuthCode, SettingsRow, TgWorkerSession, Track,
-    User, UserIntegration, UserSession,
+    Album, Channel, NewAlbum, NewChannel, NewPendingInvite, PendingInvite, SettingsRow,
+    TgWorkerSession, Track, User,
 };
 pub use peerless_core::{CachedTrack, SaveTrackInput};
-pub use playlists::{
-    Playlist, PlaylistDetail, create_playlist, delete_playlist, get_favorite_track_ids,
-    get_playlist, import_playlist, list_playlists, remove_playlist_track, rename_playlist,
-    replace_playlist_tracks,
-};
-pub use session::{ClientMetadata, SessionIdentity, SessionManager, SessionTokens, hash_token};
 pub use settings::SettingsStore;
 pub use stats::{AlacStats, StatsRepository};
 pub use tracks::TracksRepository;
-pub use worker_session::WorkerSessionStore;
+pub use worker_session::{WorkerSessionStore, hash_token};
 
 type DieselManager =
     diesel_async::pooled_connection::AsyncDieselConnectionManager<AsyncPgConnection>;

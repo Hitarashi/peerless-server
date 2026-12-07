@@ -245,16 +245,16 @@ async fn dispatch_report(
             .flatten(),
     };
     let report_id = report.id.clone();
+    let music_channel_id = state.music_dump_channel_id().await;
     let admin_card = {
-        let dump_link = report.dump_message_id.map_or_else(
-            || "<i>Not available</i>".to_owned(),
-            |message_id| {
-                format!(
-                    "<a href=\"https://t.me/c/{}/{message_id}\">Message #{message_id}</a>",
-                    clean_dump_id(state.dump_channel_id)
-                )
-            },
-        );
+        let dump_link = match (report.dump_message_id, music_channel_id) {
+            (Some(message_id), Some(channel_id)) => format!(
+                "<a href=\"https://t.me/c/{}/{message_id}\">Message #{message_id}</a>",
+                clean_dump_id(channel_id)
+            ),
+            (Some(message_id), None) => format!("Message #{message_id}"),
+            _ => "<i>Not available</i>".to_owned(),
+        };
         format!(
             "🚨 <b>New Track Issue Report</b><br/><br/>👤 <b>Reported by:</b> <a href=\"tg://user?id={}\">{}</a> (<code>{}</code>)<br/>🎵 <b>Track:</b> <b>{}</b> - {}<br/>🆔 <b>Apple Track ID:</b> <code>{}</code><br/>🔗 <b>Dump Message:</b> {}<br/><br/>⚠️ <b>Reported Issue:</b><br/><blockquote>{}</blockquote>",
             report.reporter_user_id,
@@ -421,9 +421,10 @@ async fn delete_message(state: &BotState, peer: PeerRef, message_id: i32) {
 async fn delete_dump_message_checked(state: &BotState, message_id: i64) -> Result<(), String> {
     let message_id = i32::try_from(message_id)
         .map_err(|error| format!("dump message id out of range: {error}"))?;
+    let dump_peer = state.music_dump_peer().await?;
     let messages = state
         .client
-        .get_messages(state.dump_peer.clone(), &[message_id])
+        .get_messages(dump_peer, &[message_id])
         .await
         .map_err(|error| error.to_string())?;
     let Some(message) = messages.first() else {

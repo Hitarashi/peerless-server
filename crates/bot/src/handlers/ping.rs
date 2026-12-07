@@ -72,6 +72,11 @@ async fn ping(msg: ferogram::update::IncomingMessage, state: Arc<BotState>) {
         return;
     }
 
+    if !state.auth.is_admin(sender) {
+        let _ = msg.reply(InputMessage::text("pong")).await;
+        return;
+    }
+
     let started = Instant::now();
     let reply = match msg
         .reply(InputMessage::html(parse_dynamic_html(
