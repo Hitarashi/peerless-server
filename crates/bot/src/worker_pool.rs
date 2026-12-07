@@ -1,14 +1,15 @@
 use std::{
+    collections::HashSet,
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
 
 use base64::{Engine, engine::general_purpose};
 pub use db::hash_token as hash_bot_token;
-use ferogram::PeerRef;
+use ferogram::{PeerExt, PeerRef};
 use tokio::sync::{Mutex, Semaphore};
 
 #[derive(Debug, thiserror::Error)]
@@ -30,12 +31,15 @@ pub enum WorkerPoolError {
 
 pub struct WorkerInstance {
     pub id: usize,
+    pub token_hash: String,
     pub client: ferogram::Client,
     pub in_flight: Arc<AtomicUsize>,
     pub username: Option<String>,
     pub home_dc: i32,
     pub slow_until: Arc<Mutex<Option<Instant>>>,
+    warmed_channels: Arc<Mutex<HashSet<i64>>>,
     upload_slot: Arc<Semaphore>,
+    _shutdown: tokio_util::sync::CancellationToken,
 }
 
 pub fn extract_dc_from_session_str(session_str: &str) -> Option<i32> {
@@ -80,12 +84,14 @@ impl Drop for UploadWorkerLease {
 /// Pool of auxiliary Telegram bot sessions used exclusively for rip uploads.
 pub struct UploadWorkerPool {
     workers: Vec<WorkerInstance>,
+    session_store: Option<db::WorkerSessionStore>,
 }
 
 impl UploadWorkerPool {
     pub fn empty() -> Arc<Self> {
         Arc::new(Self {
             workers: Vec::new(),
+            session_store: None,
         })
     }
 
@@ -129,13 +135,13 @@ impl UploadWorkerPool {
                 .and_then(extract_dc_from_session_str)
                 .unwrap_or(0);
 
-            let client = if let Some(ref session_data) = saved_session {
+            let (client, shutdown) = if let Some(ref session_data) = saved_session {
                 let connect_res = ferogram::Client::builder()
                     .api_id(api_id)
                     .api_hash(api_hash)
-                    .catch_up(false)
+                    .catch_up(true)
                     .experimental_features(ferogram::ExperimentalFeatures {
-                        allow_zero_hash: true,
+                        allow_zero_hash: false,
                         ..Default::default()
                     })
                     .session_string(session_data)
@@ -143,8 +149,8 @@ impl UploadWorkerPool {
                     .await;
 
                 match connect_res {
-                    Ok((connected, _shutdown)) => match connected.get_me().await {
-                        Ok(_) => connected,
+                    Ok((connected, shutdown)) => match connected.get_me().await {
+                        Ok(_) => (connected, shutdown),
                         Err(err) => {
                             tracing::warn!(
                                 worker_id = idx,
@@ -207,18 +213,32 @@ impl UploadWorkerPool {
                 "Upload swarm worker initialized"
             );
 
+            spawn_worker_session_sync(
+                idx,
+                token_hash.clone(),
+                client.clone(),
+                session_store.clone(),
+                shutdown.clone(),
+            );
+
             workers.push(WorkerInstance {
                 id: idx,
+                token_hash,
                 client,
                 in_flight: Arc::new(AtomicUsize::new(0)),
                 username,
                 home_dc,
                 slow_until: Arc::new(Mutex::new(None)),
+                warmed_channels: Arc::new(Mutex::new(HashSet::new())),
                 upload_slot: Arc::new(Semaphore::new(1)),
+                _shutdown: shutdown,
             });
         }
 
-        Ok(Arc::new(Self { workers }))
+        Ok(Arc::new(Self {
+            workers,
+            session_store,
+        }))
     }
 
     pub fn upload_session_count(&self) -> usize {
@@ -229,15 +249,65 @@ impl UploadWorkerPool {
         self.workers.len()
     }
 
+    pub async fn persist_worker_session(&self, worker_id: usize) {
+        let Some(ref store) = self.session_store else {
+            return;
+        };
+        let Some(worker) = self.workers.iter().find(|w| w.id == worker_id) else {
+            return;
+        };
+        save_worker_native_session(store, worker.id, &worker.token_hash, &worker.client).await;
+    }
+
     pub async fn warm_channel_peer(&self, peer: &PeerRef) {
         for worker in &self.workers {
-            if let Err(error) = peer.clone().resolve(&worker.client).await {
-                tracing::warn!(
-                    worker_id = worker.id,
-                    %error,
-                    "Failed to pre-resolve channel peer for worker"
-                );
+            match resolve_and_verify_channel_peer(&worker.client, peer).await {
+                Ok(bare_id) => {
+                    let newly_warmed = worker.warmed_channels.lock().await.insert(bare_id);
+                    if newly_warmed {
+                        self.persist_worker_session(worker.id).await;
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        worker_id = worker.id,
+                        %error,
+                        "Failed to pre-resolve channel peer for worker; ensure this worker bot is admin in the channel and has received an update"
+                    );
+                }
             }
+        }
+    }
+
+    pub async fn ensure_channel_peer_for_worker(
+        &self,
+        worker_id: usize,
+        peer: &PeerRef,
+    ) -> Result<(), ferogram::InvocationError> {
+        let Some(worker) = self.workers.iter().find(|w| w.id == worker_id) else {
+            return Ok(());
+        };
+        let target_bare_id = bare_channel_id_from_ref(peer);
+        if let Some(bare_id) = target_bare_id
+            && worker.warmed_channels.lock().await.contains(&bare_id)
+        {
+            return Ok(());
+        }
+        let bare_id = resolve_and_verify_channel_peer(&worker.client, peer).await?;
+        if worker.warmed_channels.lock().await.insert(bare_id) {
+            self.persist_worker_session(worker.id).await;
+        }
+        Ok(())
+    }
+
+    pub async fn invalidate_channel_peer_for_worker(&self, worker_id: usize, peer: &PeerRef) {
+        let Some(worker) = self.workers.iter().find(|w| w.id == worker_id) else {
+            return;
+        };
+        if let Some(bare_id) = bare_channel_id_from_ref(peer) {
+            worker.warmed_channels.lock().await.remove(&bare_id);
+        } else {
+            worker.warmed_channels.lock().await.clear();
         }
     }
 
@@ -302,6 +372,93 @@ impl UploadWorkerPool {
     }
 }
 
+fn bare_channel_id_from_ref(peer: &PeerRef) -> Option<i64> {
+    match peer {
+        PeerRef::Id(id) if *id <= -1_000_000_000_000 => Some(-(*id + 1_000_000_000_000)),
+        PeerRef::Peer(p) => Some(p.bare_id()),
+        _ => None,
+    }
+}
+
+async fn resolve_and_verify_channel_peer(
+    client: &ferogram::Client,
+    peer: &PeerRef,
+) -> Result<i64, ferogram::InvocationError> {
+    let resolved = peer.clone().resolve(client).await?;
+    // `PeerRef::resolve` can return Ok even when `getPeerDialogs` returns an empty
+    // chats list; `get_chat_full` checks `peer_cache.peer_to_input(&resolved)` with
+    // `allow_zero_hash: false` so uncached private channels fail before uploading bytes.
+    client.get_chat_full(peer.clone()).await?;
+    Ok(resolved.bare_id())
+}
+
+async fn save_worker_native_session(
+    store: &db::WorkerSessionStore,
+    worker_id: usize,
+    token_hash: &str,
+    client: &ferogram::Client,
+) {
+    match client.export_native_session_string().await {
+        Ok(session_str) => {
+            if let Err(e) = store.save_session(token_hash, &session_str).await {
+                tracing::warn!(worker_id, error = %e, "Failed to persist worker session");
+            } else {
+                tracing::debug!(worker_id, "Saved native worker session to database");
+            }
+        }
+        Err(e) => {
+            tracing::warn!(worker_id, error = %e, "Failed to export native session string");
+        }
+    }
+}
+
+fn spawn_worker_session_sync(
+    worker_id: usize,
+    token_hash: String,
+    client: ferogram::Client,
+    store: Option<db::WorkerSessionStore>,
+    shutdown: tokio_util::sync::CancellationToken,
+) {
+    let Some(store) = store else {
+        return;
+    };
+    tokio::spawn(async move {
+        let mut updates = client.stream_updates();
+        let dirty = Arc::new(AtomicBool::new(false));
+        let mut catchup_timer = std::pin::pin!(tokio::time::sleep(Duration::from_secs(3)));
+        let mut catchup_pending = true;
+        let mut save_interval = tokio::time::interval(Duration::from_secs(5));
+        save_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        loop {
+            tokio::select! {
+                _ = shutdown.cancelled() => {
+                    if dirty.swap(false, Ordering::SeqCst) {
+                        save_worker_native_session(&store, worker_id, &token_hash, &client).await;
+                    }
+                    break;
+                }
+                () = &mut catchup_timer, if catchup_pending => {
+                    catchup_pending = false;
+                    save_worker_native_session(&store, worker_id, &token_hash, &client).await;
+                    dirty.store(false, Ordering::SeqCst);
+                }
+                _ = save_interval.tick() => {
+                    if dirty.swap(false, Ordering::SeqCst) {
+                        save_worker_native_session(&store, worker_id, &token_hash, &client).await;
+                    }
+                }
+                maybe_update = updates.next() => {
+                    let Some(_) = maybe_update else {
+                        break;
+                    };
+                    dirty.store(true, Ordering::SeqCst);
+                }
+            }
+        }
+    });
+}
+
 async fn create_fresh_client_and_sign_in(
     api_id: i32,
     api_hash: &str,
@@ -309,13 +466,13 @@ async fn create_fresh_client_and_sign_in(
     token_hash: &str,
     store: Option<&db::WorkerSessionStore>,
     idx: usize,
-) -> Result<ferogram::Client, WorkerPoolError> {
-    let (client, _shutdown) = ferogram::Client::builder()
+) -> Result<(ferogram::Client, tokio_util::sync::CancellationToken), WorkerPoolError> {
+    let (client, shutdown) = ferogram::Client::builder()
         .api_id(api_id)
         .api_hash(api_hash)
-        .catch_up(false)
+        .catch_up(true)
         .experimental_features(ferogram::ExperimentalFeatures {
-            allow_zero_hash: true,
+            allow_zero_hash: false,
             ..Default::default()
         })
         .session_string("")
@@ -323,20 +480,9 @@ async fn create_fresh_client_and_sign_in(
         .await?;
     client.bot_sign_in(token).await?;
     if let Some(store) = store {
-        match client.export_session_string().await {
-            Ok(session_str) => {
-                if let Err(e) = store.save_session(token_hash, &session_str).await {
-                    tracing::warn!(worker_id = idx, error = %e, "Failed to persist worker session");
-                } else {
-                    tracing::info!(worker_id = idx, "Saved worker session to database");
-                }
-            }
-            Err(e) => {
-                tracing::warn!(worker_id = idx, error = %e, "Failed to export session string");
-            }
-        }
+        save_worker_native_session(store, idx, token_hash, &client).await;
     }
-    Ok(client)
+    Ok((client, shutdown))
 }
 
 #[cfg(test)]

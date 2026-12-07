@@ -381,6 +381,24 @@ impl FerogramTelegramSink {
             let worker_client = &lease.client;
             let worker_id = Some(lease.worker_id);
             let dc_id = Some(lease.home_dc);
+            if let Err(err) = pool
+                .ensure_channel_peer_for_worker(lease.worker_id, dump_peer)
+                .await
+            {
+                pool.mark_worker_slow(lease.worker_id, Duration::from_secs(60));
+                tracing::warn!(
+                    attempt = attempt + 1,
+                    worker_id,
+                    dc_id,
+                    %err,
+                    "Worker cannot resolve dump channel before ZIP upload; ensure worker bot is admin in channel"
+                );
+                last_error = Some(map_invocation(err));
+                if attempt + 1 < MAX_UPLOAD_ATTEMPTS {
+                    continue;
+                }
+                return Err(last_error.unwrap());
+            }
             let upload_result = Self::upload_file(
                 worker_client,
                 file_path,
@@ -433,6 +451,9 @@ impl FerogramTelegramSink {
             let message = match send_res {
                 Ok(msg) => msg,
                 Err(err) => {
+                    pool.invalidate_channel_peer_for_worker(lease.worker_id, dump_peer)
+                        .await;
+                    pool.mark_worker_slow(lease.worker_id, Duration::from_secs(60));
                     tracing::warn!(
                         attempt = attempt + 1,
                         max_attempts = MAX_UPLOAD_ATTEMPTS,
@@ -570,6 +591,24 @@ impl Delivery for FerogramTelegramSink {
                         let worker_client = &lease.client;
                         let worker_id = Some(lease.worker_id);
                         let dc_id = Some(lease.home_dc);
+                        if let Err(err) = pool
+                            .ensure_channel_peer_for_worker(lease.worker_id, &dump_peer)
+                            .await
+                        {
+                            pool.mark_worker_slow(lease.worker_id, Duration::from_secs(60));
+                            tracing::warn!(
+                                attempt = attempt + 1,
+                                worker_id,
+                                dc_id,
+                                %err,
+                                "Worker cannot resolve dump channel before track upload; ensure worker bot is admin in channel"
+                            );
+                            last_error = Some(map_invocation(err));
+                            if attempt + 1 < MAX_UPLOAD_ATTEMPTS {
+                                continue;
+                            }
+                            return Err(last_error.unwrap());
+                        }
                         let upload_result = Self::upload_file(
                             worker_client,
                             &file_path,
@@ -621,6 +660,12 @@ impl Delivery for FerogramTelegramSink {
                             Ok(msg) => msg,
                             Err(err) => {
                                 let mapped = err;
+                                pool.invalidate_channel_peer_for_worker(
+                                    lease.worker_id,
+                                    &dump_peer,
+                                )
+                                .await;
+                                pool.mark_worker_slow(lease.worker_id, Duration::from_secs(60));
                                 tracing::warn!(
                                     attempt = attempt + 1,
                                     max_attempts = MAX_UPLOAD_ATTEMPTS,

@@ -106,14 +106,18 @@ fn init_tracing(log_level: &str) {
     } else {
         log_level
     };
-    let filter = format!("warn,bot={level},db={level},engine={level}");
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new(filter))
-        .add_directive(
-            "symphonia_core::formats::probe=error"
-                .parse()
-                .expect("static Symphonia log directive is valid"),
-        );
+    let filter = format!("warn,bot={level},db={level},engine={level},apple={level},media={level}");
+    let mut filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(filter));
+    for directive in [
+        "symphonia_core::formats::probe=error",
+        "ferogram=warn",
+        "ferogram_connect=warn",
+        "ferogram_mtsender=warn",
+        "ferogram_session=warn",
+        "ferogram_msgbox=warn",
+    ] {
+        filter = filter.add_directive(directive.parse().expect("static log directive is valid"));
+    }
     tracing_subscriber::fmt().with_env_filter(filter).init();
 }
 
