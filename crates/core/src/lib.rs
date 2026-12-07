@@ -17,6 +17,5 @@ pub use cache::{
 pub use limits::{MAX_DOCUMENT_BYTES, MAX_RETRIES, MAX_RETRY_BASE_MS};
 pub use retry::{RetryConfig, RetryPolicy, exponential_delay, jitter_multiplier};
 pub use settings::{
-    BotSettings, FALLBACK_STOREFRONT, LyricspornApiEndpoint, RippingMode, default_settings,
-    normalize_lyricsporn_api_url, resolve_default_storefront,
+    BotSettings, FALLBACK_STOREFRONT, RippingMode, default_settings, resolve_default_storefront,
 };

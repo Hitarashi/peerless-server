@@ -9,7 +9,7 @@ use ferogram::{
 
 use crate::{
     BotState,
-    html::{escape, parse_dynamic_html},
+    html::parse_dynamic_html,
     interaction::{SettingFeature, SettingPage, SettingsAction},
 };
 
@@ -35,11 +35,6 @@ pub fn render_settings_text(settings: &engine::settings::BotSettings) -> String 
 }
 
 pub fn render_catalog_text(settings: &engine::settings::BotSettings) -> String {
-    let lyricsporn_url = settings
-        .lyricsporn_api_url
-        .as_deref()
-        .map(escape)
-        .unwrap_or_else(|| "Not configured".to_owned());
     let storefront = engine::settings::resolve_default_storefront(settings);
 
     format!(
@@ -54,8 +49,6 @@ pub fn render_catalog_text(settings: &engine::settings::BotSettings) -> String {
 • <b>Artist Ripping:</b> {}<br/>\
 • <b>.TXT File Ripping:</b> {}<br/>\
 • <b>Multi-Link Ripping:</b> {}<br/><br/>\
-<b>Integrations:</b><br/>\
-• <b>Lyricsporn API URL:</b> <code>{lyricsporn_url}</code><br/><br/>\
 <blockquote><i>Select a setting below to view details, learn how to configure it, or change values.</i></blockquote>",
         mode_description(settings.ripping_mode),
         flag(settings.apple_rip_enabled),
@@ -94,10 +87,6 @@ fn catalog_keyboard(settings: &engine::settings::BotSettings) -> ferogram::tl::e
         .row([Button::callback(
             "Content Scopes (Albums, TXT...) »",
             b"settings:view:scopes",
-        )])
-        .row([Button::callback(
-            "Lyricsporn API »",
-            b"settings:view:lyricsporn",
         )])
         .row([Button::callback(
             format!("Default Storefront: {sf} »"),
@@ -242,44 +231,6 @@ fn scopes_keyboard(settings: &engine::settings::BotSettings) -> ferogram::tl::en
         .into_markup()
 }
 
-fn render_lyricsporn_text(settings: &engine::settings::BotSettings) -> String {
-    let current_url = settings
-        .lyricsporn_api_url
-        .as_deref()
-        .map(|u| format!("<code>{}</code>", escape(u)))
-        .unwrap_or_else(|| "<i>Not configured</i>".to_owned());
-    format!(
-        "<b>Lyricsporn API Integration</b><br/><br/>\
-Endpoint: {current_url}<br/><br/>\
-<b>About this setting:</b><br/>\
-Connects the bot to the Lyricsporn metadata backend. Used for:<br/>\
-• Synchronized lyrics (.LRC / TTML)<br/>\
-• High-resolution album artwork<br/>\
-• Catalog search enhancement<br/><br/>\
-<b>How to set a URL:</b><br/>\
-<code>/settings lyricsporn_url &lt;http(s)://host/api/v1&gt;</code><br/><br/>\
-<b>Example:</b><br/>\
-<code>/settings lyricsporn_url https://api.lyricsporn.com/api/v1</code><br/><br/>\
-<b>How to clear:</b><br/>\
-<code>/settings lyricsporn_url clear</code>",
-    )
-}
-
-fn lyricsporn_keyboard(has_url: bool) -> ferogram::tl::enums::ReplyMarkup {
-    let mut kb = InlineKeyboard::new();
-    if has_url {
-        kb = kb.row([Button::callback(
-            "Clear API URL",
-            b"settings:clear:lyricsporn",
-        )]);
-    }
-    kb.row([
-        Button::callback("« Back to Catalog", b"settings:home"),
-        Button::callback("Close", b"settings:close"),
-    ])
-    .into_markup()
-}
-
 fn render_storefront_text(settings: &engine::settings::BotSettings) -> String {
     let current_sf = engine::settings::resolve_default_storefront(settings);
     format!(
@@ -359,10 +310,6 @@ pub(crate) async fn render_settings_view(
             apple_keyboard(settings.apple_rip_enabled),
         ),
         SettingPage::Scopes => (render_scopes_text(&settings), scopes_keyboard(&settings)),
-        SettingPage::Lyricsporn => (
-            render_lyricsporn_text(&settings),
-            lyricsporn_keyboard(settings.lyricsporn_api_url.is_some()),
-        ),
         SettingPage::Storefront => {
             let sf = engine::settings::resolve_default_storefront(&settings);
             (render_storefront_text(&settings), storefront_keyboard(sf))
@@ -486,43 +433,6 @@ async fn subcommand_reply(state: Arc<BotState>, sub: &str, raw_value: &str) -> O
                 )
             }
         }
-        "lyricsporn_api_url" | "lyricsporn_url" | "lyricsporn" => {
-            let url = if matches!(
-                normalized_value.as_str(),
-                "clear" | "none" | "remove" | "reset" | "default"
-            ) {
-                None
-            } else if let Some(url) = engine::settings::normalize_lyricsporn_api_url(raw_value) {
-                Some(url)
-            } else {
-                return Some(
-                    "Usage: <code>/settings lyricsporn_url &lt;http(s)://host/api/v1 | clear&gt;</code>"
-                        .to_owned(),
-                );
-            };
-            let updated = settings_store
-                .set_setting(
-                    "lyricsporn_api_url",
-                    url.as_ref()
-                        .map(|url| serde_json::json!(url))
-                        .unwrap_or(serde_json::Value::Null),
-                )
-                .await;
-            if updated.lyricsporn_api_url == url {
-                match updated.lyricsporn_api_url.as_deref() {
-                    Some(url) => Some(format!(
-                        "Lyricsporn API URL set to: <code>{}</code>",
-                        escape(url)
-                    )),
-                    None => Some(
-                        "Lyricsporn API URL cleared; catalog, lyrics, and artwork lookups are disabled."
-                            .to_owned(),
-                    ),
-                }
-            } else {
-                Some("Could not save the Lyricsporn API URL".to_owned())
-            }
-        }
         _ => None,
     }
 }
@@ -632,21 +542,6 @@ pub async fn callback(state: Arc<BotState>, query: CallbackQuery, action: Settin
                 .await;
             if let (Some(peer), Some(id)) = (peer, message_id) {
                 render_settings_view(&state, &peer, page, Some(id), None).await;
-            }
-        }
-        SettingsAction::ClearLyricsporn => {
-            state
-                .rip_deps
-                .settings()
-                .set_setting("lyricsporn_api_url", serde_json::Value::Null)
-                .await;
-            let _ = query
-                .answer()
-                .text("Lyricsporn API URL cleared")
-                .send(&state.client)
-                .await;
-            if let (Some(peer), Some(id)) = (peer, message_id) {
-                render_settings_view(&state, &peer, SettingPage::Lyricsporn, Some(id), None).await;
             }
         }
         SettingsAction::SetStorefront(sf) => {

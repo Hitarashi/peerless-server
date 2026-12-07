@@ -11,6 +11,8 @@ media = { path = "../media" }
 peerless-core = { path = "../core" }
 bytes.workspace = true
 futures-util.workspace = true
+regex.workspace = true
+base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

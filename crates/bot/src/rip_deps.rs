@@ -79,11 +79,7 @@ impl RipDeps {
             .await
             .map_err(|error| DeliveryError::Unavailable(format!("load settings: {error}")))?;
 
-        let lyricsporn_api_endpoint = settings.lyricsporn_api_endpoint();
-        let apple = apple::AppleProduction::with_api_endpoint(
-            apple::AppleProductionConfig::default(),
-            lyricsporn_api_endpoint.clone(),
-        );
+        let apple = apple::AppleProduction::new(apple::AppleProductionConfig::default());
         let probe_policy = apple.mirror_policy().shared();
         let retry = RetryConfig::from_env();
         let ripper_config = RipperConfig {

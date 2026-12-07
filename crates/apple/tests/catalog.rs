@@ -1,64 +1,121 @@
-use std::{collections::HashMap, sync::Mutex, time::Duration};
+use std::{sync::Mutex, time::Duration};
 
-use apple::catalog::{Catalog, CatalogError, Transport, TransportError};
-use engine::settings::LyricspornApiEndpoint;
+use apple::{
+    PlaylistClient, PlaylistHttp, PlaylistHttpError,
+    catalog::{Catalog, CatalogError, Transport, TransportError, auth::AppleMusicAuth},
+};
 
 struct FakeTransport {
-    routes: HashMap<String, Route>,
+    routes: Vec<(String, Route)>,
     served: Mutex<Vec<String>>,
+    auth_headers: Mutex<Vec<Option<String>>>,
 }
 
 enum Route {
     Json(String),
     Status(u16),
+    RotateOnceThenOk {
+        first_status: u16,
+        second_json: String,
+    },
 }
 
 impl FakeTransport {
     fn new() -> Self {
         Self {
-            routes: HashMap::new(),
+            routes: Vec::new(),
             served: Mutex::new(Vec::new()),
+            auth_headers: Mutex::new(Vec::new()),
         }
     }
 
     fn on(&mut self, needle: &str, json: &str) -> &mut Self {
         self.routes
-            .insert(needle.to_owned(), Route::Json(json.to_owned()));
+            .push((needle.to_owned(), Route::Json(json.to_owned())));
         self
     }
 
     fn fail_with(&mut self, needle: &str, status: u16) -> &mut Self {
-        self.routes.insert(needle.to_owned(), Route::Status(status));
+        self.routes.push((needle.to_owned(), Route::Status(status)));
+        self
+    }
+
+    fn fail_once_then(&mut self, needle: &str, first_status: u16, json: &str) -> &mut Self {
+        self.routes.push((
+            needle.to_owned(),
+            Route::RotateOnceThenOk {
+                first_status,
+                second_json: json.to_owned(),
+            },
+        ));
+        self
+    }
+
+    fn with_scrape_routes(&mut self) -> &mut Self {
+        self.on(
+            "music.apple.com/us/browse",
+            r#"<html><script src="/assets/index~abc123.js"></script></html>"#,
+        );
+        self.on(
+            "/assets/index~abc123.js",
+            r#"var t="eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJzY3JhcGVkIn0.sig1";const x={developerToken:t};"#,
+        );
         self
     }
 
     fn served(&self) -> Vec<String> {
         self.served.lock().unwrap().clone()
     }
+
+    fn auth_headers(&self) -> Vec<Option<String>> {
+        self.auth_headers.lock().unwrap().clone()
+    }
 }
 
-fn configured_catalog(transport: FakeTransport) -> Catalog<FakeTransport> {
-    Catalog::with_endpoint(transport, test_api_endpoint())
-}
-
-fn test_api_endpoint() -> LyricspornApiEndpoint {
-    LyricspornApiEndpoint::new(Some("https://catalog.example/api/v1"))
+async fn configured_catalog(transport: FakeTransport) -> Catalog<FakeTransport> {
+    Catalog::with_auth(
+        transport,
+        AppleMusicAuth::with_static_token("test-dev-token").await,
+    )
 }
 
 impl Transport for FakeTransport {
-    async fn get(
+    async fn get_with_headers(
         &self,
         url: &str,
-        user_agent: &str,
+        headers: &[(&str, &str)],
         timeout: Duration,
     ) -> Result<String, TransportError> {
-        let _ = (user_agent, timeout);
-        self.served.lock().unwrap().push(url.to_owned());
+        let _ = timeout;
+        let call_count = {
+            let mut served = self.served.lock().unwrap();
+            let count = served.iter().filter(|u| u.as_str() == url).count();
+            served.push(url.to_owned());
+            count
+        };
+        let auth = headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+            .map(|(_, v)| (*v).to_owned());
+        self.auth_headers.lock().unwrap().push(auth);
+
         for (needle, route) in &self.routes {
             if url.contains(needle.as_str()) {
                 return match route {
                     Route::Json(body) => Ok(body.clone()),
                     Route::Status(status) => Err(TransportError::Status { status: *status }),
+                    Route::RotateOnceThenOk {
+                        first_status,
+                        second_json,
+                    } => {
+                        if call_count == 0 {
+                            Err(TransportError::Status {
+                                status: *first_status,
+                            })
+                        } else {
+                            Ok(second_json.clone())
+                        }
+                    }
                 };
             }
         }
@@ -66,34 +123,74 @@ impl Transport for FakeTransport {
     }
 }
 
+impl PlaylistHttp for FakeTransport {
+    async fn get(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        timeout: Duration,
+    ) -> Result<String, PlaylistHttpError> {
+        let borrowed: Vec<(&str, &str)> = headers
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        self.get_with_headers(url, &borrowed, timeout)
+            .await
+            .map_err(|error| match error {
+                TransportError::Status { status } => PlaylistHttpError::Status(status),
+                TransportError::Fetch { source, .. } => {
+                    PlaylistHttpError::Network(source.to_string())
+                }
+            })
+    }
+}
+
 fn track_json() -> String {
     serde_json::json!({
-        "track": {
+        "data": [{
             "id": "1440841730",
             "type": "songs",
-            "albumId": "1440841723",
-            "artistId": "12345",
-            "name": "The Hills",
-            "albumName": "Beauty Behind the Madness",
-            "artistName": "The Weeknd",
-            "albumArtistName": "The Weeknd",
-            "composer": "Abel Tesfaye",
-            "genres": ["R&B/Soul"],
-            "releaseDate": "2015-05-27T07:00:00Z",
-            "trackNumber": 7,
-            "trackCount": 14,
-            "discNumber": 1,
-            "discCount": 1,
-            "durationMs": 241758,
-            "contentRating": "explicit",
-            "isrc": "USUG11500631",
-            "recordLabel": "Republic Records",
-            "copyright": "2015 The Weeknd XO, Inc.",
-            "upc": "602547151602",
-            "artwork": {
-                "url": "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/99/9b/abc/xyz/{w}x{h}bb.{f}"
+            "attributes": {
+                "name": "The Hills",
+                "albumName": "Beauty Behind the Madness",
+                "artistName": "The Weeknd",
+                "composerName": "Abel Tesfaye",
+                "genreNames": ["R&B/Soul"],
+                "releaseDate": "2015-05-27",
+                "trackNumber": 7,
+                "discNumber": 1,
+                "discCount": 1,
+                "durationInMillis": 241758,
+                "contentRating": "explicit",
+                "isrc": "USUG11500631",
+                "playParams": { "id": "1440841730", "kind": "song" },
+                "artwork": {
+                    "url": "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/99/9b/abc/xyz/{w}x{h}bb.{f}"
+                }
+            },
+            "relationships": {
+                "albums": {
+                    "data": [{
+                        "id": "1440841723",
+                        "type": "albums",
+                        "attributes": {
+                            "name": "Beauty Behind the Madness",
+                            "artistName": "The Weeknd",
+                            "trackCount": 14,
+                            "recordLabel": "Republic Records",
+                            "copyright": "2015 The Weeknd XO, Inc.",
+                            "upc": "602547151602"
+                        }
+                    }]
+                },
+                "artists": {
+                    "data": [{
+                        "id": "12345",
+                        "type": "artists"
+                    }]
+                }
             }
-        }
+        }]
     })
     .to_string()
 }
@@ -101,8 +198,8 @@ fn track_json() -> String {
 #[tokio::test]
 async fn track_mapping_matches_expected_fields() {
     let mut fake = FakeTransport::new();
-    fake.on("tracks/1440841730?", &track_json());
-    let catalog = configured_catalog(fake);
+    fake.on("/v1/catalog/us/songs/1440841730?", &track_json());
+    let catalog = configured_catalog(fake).await;
     let meta = catalog
         .fetch_track_meta("1440841730", "us")
         .await
@@ -128,6 +225,7 @@ async fn track_mapping_matches_expected_fields() {
     assert_eq!(meta.duration_secs, 242);
     assert!(meta.explicit);
     assert_eq!(meta.content_advisory.as_deref(), Some("explicit"));
+    assert_eq!(meta.is_streamable, Some(true));
     assert_eq!(
         meta.artwork_url,
         "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/99/9b/abc/xyz/1000x1000bb.jpg"
@@ -135,31 +233,59 @@ async fn track_mapping_matches_expected_fields() {
 }
 
 #[tokio::test]
-async fn track_missing_fields_map_to_defaults() {
+async fn track_missing_play_params_marks_unstreamable() {
     let mut fake = FakeTransport::new();
-    fake.on("tracks/1?", r#"{"track":{"id":"1","durationMs":999}}"#);
-    let catalog = configured_catalog(fake);
+    fake.on(
+        "/v1/catalog/us/songs/1?",
+        r#"{"data":[{"id":"1","type":"songs","attributes":{"name":"Unavailable","durationInMillis":999}}]}"#,
+    );
+    let catalog = configured_catalog(fake).await;
     let meta = catalog.fetch_track_meta("1", "us").await.expect("track");
-    assert_eq!(meta.title, "");
-    assert_eq!(meta.genre, None);
-    assert_eq!(meta.release_date, "");
+    assert_eq!(meta.title, "Unavailable");
     assert_eq!(meta.duration_secs, 1);
     assert_eq!(meta.artwork_url, "");
     assert!(!meta.explicit);
+    assert_eq!(meta.is_streamable, Some(false));
+}
+
+#[tokio::test]
+async fn scrapes_token_and_retries_on_401() {
+    let mut fake = FakeTransport::new();
+    fake.with_scrape_routes();
+    fake.fail_once_then("/v1/catalog/us/songs/1440841730?", 401, &track_json());
+    let catalog = Catalog::with_auth(
+        fake,
+        AppleMusicAuth::with_static_token("expired-token").await,
+    );
+    let meta = catalog
+        .fetch_track_meta("1440841730", "us")
+        .await
+        .expect("401 should trigger token scrape + retry");
+    assert_eq!(meta.title, "The Hills");
+    assert_eq!(
+        catalog.transport().auth_headers(),
+        vec![
+            Some("Bearer expired-token".to_owned()),
+            None,
+            None,
+            Some("Bearer eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJzY3JhcGVkIn0.sig1".to_owned()),
+        ]
+    );
 }
 
 #[tokio::test]
 async fn track_not_found_returns_expected_message() {
     let mut fake = FakeTransport::new();
-    fake.fail_with("tracks/999?", 404);
-    let catalog = configured_catalog(fake);
+    fake.fail_with("/songs/999?", 404);
+    fake.fail_with("/music-videos/999?", 404);
+    let catalog = configured_catalog(fake).await;
     let err = catalog
         .fetch_track_meta("999", "us")
         .await
         .expect_err("should fail");
     match err {
         CatalogError::Message(msg) => {
-            assert_eq!(msg, "Lyricsporn track metadata was not found")
+            assert_eq!(msg, "Apple Music track metadata was not found")
         }
         other => panic!("expected Message, got {other:?}"),
     }
@@ -168,15 +294,15 @@ async fn track_not_found_returns_expected_message() {
 #[tokio::test]
 async fn track_http_error_uses_expected_message() {
     let mut fake = FakeTransport::new();
-    fake.fail_with("storefront=us", 503);
-    let catalog = configured_catalog(fake);
+    fake.fail_with("/v1/catalog/us/songs/1?", 503);
+    let catalog = configured_catalog(fake).await;
     let err = catalog
         .fetch_track_meta("1", "us")
         .await
         .expect_err("should fail");
     match err {
         CatalogError::Message(msg) => {
-            assert_eq!(msg, "Lyricsporn track metadata request failed (HTTP 503)")
+            assert_eq!(msg, "Apple Music track metadata request failed (HTTP 503)")
         }
         other => panic!("expected Message, got {other:?}"),
     }
@@ -185,8 +311,8 @@ async fn track_http_error_uses_expected_message() {
 #[tokio::test]
 async fn cache_hit_serves_one_network_call() {
     let mut fake = FakeTransport::new();
-    fake.on("tracks/1440841730?", &track_json());
-    let catalog = configured_catalog(fake);
+    fake.on("/v1/catalog/us/songs/1440841730?", &track_json());
+    let catalog = configured_catalog(fake).await;
     let first = catalog
         .fetch_track_meta("1440841730", "us")
         .await
@@ -206,10 +332,9 @@ async fn cache_hit_serves_one_network_call() {
 #[tokio::test]
 async fn us_fallback_caches_under_original_key() {
     let mut fake = FakeTransport::new();
-
-    fake.fail_with("storefront=jp", 404);
-    fake.on("storefront=us", &track_json());
-    let catalog = configured_catalog(fake);
+    fake.fail_with("/v1/catalog/jp/", 404);
+    fake.on("/v1/catalog/us/songs/1440841730?", &track_json());
+    let catalog = configured_catalog(fake).await;
     let meta = catalog
         .fetch_track_meta("1440841730", "jp")
         .await
@@ -225,7 +350,7 @@ async fn us_fallback_caches_under_original_key() {
         .transport()
         .served()
         .into_iter()
-        .filter(|u| u.contains("storefront=us"))
+        .filter(|u| u.contains("/v1/catalog/us/songs/"))
         .count();
     assert_eq!(us_served, 1, "second call must hit the jp cache key");
 }
@@ -233,10 +358,10 @@ async fn us_fallback_caches_under_original_key() {
 #[tokio::test]
 async fn regional_chain_order() {
     let mut fake = FakeTransport::new();
-    fake.fail_with("storefront=jp", 404);
-    fake.fail_with("storefront=us", 404);
-    fake.on("storefront=gb", &track_json());
-    let catalog = configured_catalog(fake);
+    fake.fail_with("/v1/catalog/jp/", 404);
+    fake.fail_with("/v1/catalog/us/", 404);
+    fake.on("/v1/catalog/gb/songs/1440841730?", &track_json());
+    let catalog = configured_catalog(fake).await;
     let meta = catalog
         .fetch_track_meta("1440841730", "jp")
         .await
@@ -247,26 +372,24 @@ async fn regional_chain_order() {
     let order: Vec<&str> = served
         .iter()
         .map(|u| {
-            u.split("storefront=")
+            u.split("/v1/catalog/")
                 .nth(1)
-                .unwrap_or("?")
-                .split('&')
-                .next()
+                .and_then(|rest| rest.split('/').next())
                 .unwrap_or("?")
         })
         .collect();
-    assert_eq!(order, vec!["jp", "us", "gb"]);
+    assert_eq!(order, vec!["jp", "jp", "us", "us", "gb"]);
 }
 
 #[tokio::test]
 async fn all_fail_rethrows_original_error() {
     let mut fake = FakeTransport::new();
-    fake.fail_with("storefront=jp", 404);
-    fake.fail_with("storefront=us", 503);
+    fake.fail_with("/v1/catalog/jp/", 404);
+    fake.fail_with("/v1/catalog/us/", 503);
     for sf in ["gb", "in", "ca", "de", "fr", "au"] {
-        fake.fail_with(&format!("storefront={sf}"), 404);
+        fake.fail_with(&format!("/v1/catalog/{sf}/"), 404);
     }
-    let catalog = configured_catalog(fake);
+    let catalog = configured_catalog(fake).await;
     let err = catalog
         .fetch_track_meta("1440841730", "jp")
         .await
@@ -274,43 +397,48 @@ async fn all_fail_rethrows_original_error() {
 
     match err {
         CatalogError::Message(msg) => {
-            assert_eq!(msg, "Lyricsporn track metadata was not found")
+            assert_eq!(msg, "Apple Music track metadata was not found")
         }
         other => panic!("expected Message, got {other:?}"),
     }
 
-    assert_eq!(catalog.transport().served().len(), 8);
+    // 7 storefronts try songs + music-videos on 404 (14 calls), us fails on 503 immediately (1 call)
+    assert_eq!(catalog.transport().served().len(), 15);
 }
 
 #[tokio::test]
 async fn album_mapping_and_meta_from_collection() {
     let album = serde_json::json!({
-        "data": {
+        "data": [{
             "id": "1440841723",
             "type": "albums",
-            "name": "Beauty Behind the Madness",
-            "artistName": "The Weeknd",
-            "artistUrl": "https://music.apple.com/us/artist/the-weeknd/12345",
-            "contentRating": "explicit",
-            "releaseDate": "2015-08-28T07:00:00Z",
-            "trackCount": 2,
-            "artwork": {"url": "https://x/{w}x{h}bb.{f}"}
-        }
-    })
-    .to_string();
-    let tracks = serde_json::json!({
-        "type": "songs",
-        "items": [
-            {"id":"1","type":"songs","name":"T1","artistName":"The Weeknd","durationMs":100000},
-            {"id":"2","type":"songs","name":"T2","artistName":"The Weeknd","durationMs":200000}
-        ],
-        "page": {"offset":0,"limit":100,"total":2,"next":null}
+            "attributes": {
+                "name": "Beauty Behind the Madness",
+                "artistName": "The Weeknd",
+                "url": "https://music.apple.com/us/album/beauty-behind-the-madness/1440841723",
+                "contentRating": "explicit",
+                "releaseDate": "2015-08-28",
+                "trackCount": 2,
+                "recordLabel": "Republic Records",
+                "copyright": "2015 XO",
+                "upc": "602547151602",
+                "artwork": {"url": "https://x/{w}x{h}bb.{f}"}
+            },
+            "relationships": {
+                "artists": { "data": [{ "id": "12345", "type": "artists" }] },
+                "tracks": {
+                    "data": [
+                        {"id":"1","type":"songs","attributes":{"name":"T1","artistName":"The Weeknd","durationInMillis":100000,"discNumber":1,"playParams":{"id":"1","kind":"song"}}},
+                        {"id":"2","type":"songs","attributes":{"name":"T2","artistName":"The Weeknd","durationInMillis":200000,"discNumber":1,"playParams":{"id":"2","kind":"song"}}}
+                    ]
+                }
+            }
+        }]
     })
     .to_string();
     let mut fake = FakeTransport::new();
-    fake.on("albums/1440841723?", &album);
-    fake.on("albums/1440841723/collections/tracks", &tracks);
-    let catalog = configured_catalog(fake);
+    fake.on("/v1/catalog/us/albums/1440841723?", &album);
+    let catalog = configured_catalog(fake).await;
     let res = catalog
         .fetch_album_tracks("1440841723", "us")
         .await
@@ -322,26 +450,28 @@ async fn album_mapping_and_meta_from_collection() {
     assert!(res.album.explicit);
     assert_eq!(res.album.artwork_url, "https://x/1000x1000bb.jpg");
     assert_eq!(res.album.artist_id.as_deref(), Some("12345"));
+    assert_eq!(res.album.record_label.as_deref(), Some("Republic Records"));
     assert_eq!(res.tracks.len(), 2);
     assert_eq!(res.tracks[0].title, "T1");
+    assert_eq!(res.tracks[0].track_count, Some(2));
+    assert_eq!(res.tracks[0].album, "Beauty Behind the Madness");
 }
 
 #[tokio::test]
 async fn album_without_tracks_is_not_found() {
     let mut fake = FakeTransport::new();
-    fake.on("albums/55?", r#"{"data":{"id":"55","name":"Empty"}}"#);
     fake.on(
-        "albums/55/collections/tracks",
-        r#"{"type":"songs","items":[],"page":{"offset":0,"limit":100,"total":0,"next":null}}"#,
+        "/v1/catalog/us/albums/55?",
+        r#"{"data":[{"id":"55","type":"albums","attributes":{"name":"Empty"},"relationships":{"tracks":{"data":[]}}}]}"#,
     );
-    let catalog = configured_catalog(fake);
+    let catalog = configured_catalog(fake).await;
     let err = catalog
         .fetch_album_tracks("55", "us")
         .await
         .expect_err("no tracks");
     match err {
         CatalogError::Message(msg) => {
-            assert_eq!(msg, "Lyricsporn found no tracks for album 55")
+            assert_eq!(msg, "Apple Music found no tracks for album 55")
         }
         other => panic!("expected Message, got {other:?}"),
     }
@@ -351,22 +481,22 @@ async fn album_without_tracks_is_not_found() {
 async fn artist_album_tracks_deduplicate_and_map_name() {
     let mut fake = FakeTransport::new();
     fake.on(
-        "artists/4797563?",
-        r#"{"data":{"id":"4797563","name":"The Weeknd"}}"#,
+        "/v1/catalog/us/artists/4797563/albums",
+        r#"{"data":[{"id":"1000","type":"albums"},{"id":"1001","type":"albums"}]}"#,
     );
     fake.on(
-        "artists/4797563/collections/albums",
-        r#"{"type":"albums","items":[{"id":"1000","name":"Album 1","artistName":"The Weeknd"},{"id":"1001","name":"Album 2","artistName":"The Weeknd"}],"page":{"offset":0,"limit":100,"total":2,"next":null}}"#,
+        "/v1/catalog/us/artists/4797563",
+        r#"{"data":[{"id":"4797563","type":"artists","attributes":{"name":"The Weeknd"}}]}"#,
     );
     fake.on(
-        "albums/1000/collections/tracks",
-        r#"{"type":"songs","items":[{"id":"999","name":"Song 1","artistName":"The Weeknd","durationMs":60000}],"page":{"offset":0,"limit":100,"total":1,"next":null}}"#,
+        "/v1/catalog/us/albums/1000?",
+        r#"{"data":[{"id":"1000","type":"albums","attributes":{"name":"Album 1","artistName":"The Weeknd"},"relationships":{"tracks":{"data":[{"id":"999","type":"songs","attributes":{"name":"Song 1","artistName":"The Weeknd","durationInMillis":60000}}]}}}]}"#,
     );
     fake.on(
-        "albums/1001/collections/tracks",
-        r#"{"type":"songs","items":[{"id":"999","name":"Song 2","artistName":"The Weeknd","durationMs":60000}],"page":{"offset":0,"limit":100,"total":1,"next":null}}"#,
+        "/v1/catalog/us/albums/1001?",
+        r#"{"data":[{"id":"1001","type":"albums","attributes":{"name":"Album 2","artistName":"The Weeknd"},"relationships":{"tracks":{"data":[{"id":"999","type":"songs","attributes":{"name":"Song 2","artistName":"The Weeknd","durationInMillis":60000}}]}}}]}"#,
     );
-    let catalog = configured_catalog(fake);
+    let catalog = configured_catalog(fake).await;
 
     let res = catalog
         .fetch_artist_tracks("4797563", "us")
@@ -381,15 +511,12 @@ async fn artist_album_tracks_deduplicate_and_map_name() {
 #[tokio::test]
 async fn artist_without_albums_returns_not_found() {
     let mut fake = FakeTransport::new();
+    fake.on("/v1/catalog/us/artists/123/albums", r#"{"data":[]}"#);
     fake.on(
-        "artists/123?",
-        r#"{"data":{"id":"123","name":"No Albums"}}"#,
+        "/v1/catalog/us/artists/123",
+        r#"{"data":[{"id":"123","type":"artists","attributes":{"name":"No Albums"}}]}"#,
     );
-    fake.on(
-        "artists/123/collections/albums",
-        r#"{"type":"albums","items":[],"page":{"offset":0,"limit":100,"total":0,"next":null}}"#,
-    );
-    let catalog = configured_catalog(fake);
+    let catalog = configured_catalog(fake).await;
     let err = catalog
         .fetch_artist_tracks("123", "us")
         .await
@@ -400,17 +527,20 @@ async fn artist_without_albums_returns_not_found() {
 #[tokio::test]
 async fn artist_skips_an_unavailable_album_when_another_has_tracks() {
     let mut fake = FakeTransport::new();
-    fake.on("artists/7?", r#"{"data":{"id":"7","name":"Solo"}}"#);
     fake.on(
-        "artists/7/collections/albums",
-        r#"{"type":"albums","items":[{"id":"bad","name":"Unavailable"},{"id":"good","name":"Available","artistName":"Solo"}],"page":{"offset":0,"limit":100,"total":2,"next":null}}"#,
+        "/v1/catalog/us/artists/7/albums",
+        r#"{"data":[{"id":"bad","type":"albums"},{"id":"good","type":"albums"}]}"#,
     );
-    fake.fail_with("albums/bad/collections/tracks", 503);
     fake.on(
-        "albums/good/collections/tracks",
-        r#"{"type":"songs","items":[{"id":"77","name":"Only Song","artistName":"Solo","durationMs":1000}],"page":{"offset":0,"limit":100,"total":1,"next":null}}"#,
+        "/v1/catalog/us/artists/7",
+        r#"{"data":[{"id":"7","type":"artists","attributes":{"name":"Solo"}}]}"#,
     );
-    let catalog = configured_catalog(fake);
+    fake.fail_with("/v1/catalog/us/albums/bad?", 503);
+    fake.on(
+        "/v1/catalog/us/albums/good?",
+        r#"{"data":[{"id":"good","type":"albums","attributes":{"name":"Available","artistName":"Solo"},"relationships":{"tracks":{"data":[{"id":"77","type":"songs","attributes":{"name":"Only Song","artistName":"Solo","durationInMillis":1000}}]}}}]}"#,
+    );
+    let catalog = configured_catalog(fake).await;
     let res = catalog
         .fetch_artist_tracks("7", "us")
         .await
@@ -423,13 +553,16 @@ async fn artist_skips_an_unavailable_album_when_another_has_tracks() {
 #[tokio::test]
 async fn search_never_errors_and_falls_back() {
     let mut fake = FakeTransport::new();
-    fake.fail_with("storefront=jp", 500);
-    fake.on("storefront=us", r#"{"results":{"songs":{"items":[]}}}"#);
+    fake.fail_with("/v1/catalog/jp/search", 500);
     fake.on(
-        "storefront=gb",
-        r#"{"results":{"songs":{"items":[{"id":"5","type":"songs","name":"Found","artistName":"A","durationMs":1000}]}}}"#,
+        "/v1/catalog/us/search",
+        r#"{"results":{"songs":{"data":[]}}}"#,
     );
-    let catalog = configured_catalog(fake);
+    fake.on(
+        "/v1/catalog/gb/search",
+        r#"{"results":{"songs":{"data":[{"id":"5","type":"songs","attributes":{"name":"Found","artistName":"A","durationInMillis":1000}}]}}}"#,
+    );
+    let catalog = configured_catalog(fake).await;
     let results = catalog
         .search_catalog("query", 5, "jp")
         .await
@@ -446,12 +579,15 @@ async fn search_never_errors_and_falls_back() {
 #[tokio::test]
 async fn search_empty_results_fall_through_to_regional() {
     let mut fake = FakeTransport::new();
-    fake.on("storefront=us", r#"{"results":{"songs":{"items":[]}}}"#);
     fake.on(
-        "storefront=de",
-        r#"{"results":{"songs":{"items":[{"id":"9","type":"songs","name":"De Hit","artistName":"B","durationMs":1000}]}}}"#,
+        "/v1/catalog/us/search",
+        r#"{"results":{"songs":{"data":[]}}}"#,
     );
-    let catalog = configured_catalog(fake);
+    fake.on(
+        "/v1/catalog/de/search",
+        r#"{"results":{"songs":{"data":[{"id":"9","type":"songs","attributes":{"name":"De Hit","artistName":"B","durationInMillis":1000}}]}}}"#,
+    );
+    let catalog = configured_catalog(fake).await;
     let results = catalog
         .search_catalog("term", 5, "us")
         .await
@@ -463,9 +599,13 @@ async fn search_empty_results_fall_through_to_regional() {
 #[tokio::test]
 async fn cache_ttl_expiry_refetches() {
     let mut fake = FakeTransport::new();
-    fake.on("tracks/1440841730?", &track_json());
-    let catalog =
-        Catalog::with_limits_and_endpoint(fake, 10, Duration::from_millis(50), test_api_endpoint());
+    fake.on("/v1/catalog/us/songs/1440841730?", &track_json());
+    let catalog = Catalog::with_limits_and_auth(
+        fake,
+        10,
+        Duration::from_millis(50),
+        AppleMusicAuth::with_static_token("test-dev-token").await,
+    );
     let _ = catalog
         .fetch_track_meta("1440841730", "us")
         .await
@@ -486,8 +626,8 @@ async fn cache_ttl_expiry_refetches() {
 #[tokio::test]
 async fn clear_cache_forces_refetch() {
     let mut fake = FakeTransport::new();
-    fake.on("tracks/1440841730?", &track_json());
-    let catalog = configured_catalog(fake);
+    fake.on("/v1/catalog/us/songs/1440841730?", &track_json());
+    let catalog = configured_catalog(fake).await;
     let _ = catalog
         .fetch_track_meta("1440841730", "us")
         .await
@@ -502,12 +642,10 @@ async fn clear_cache_forces_refetch() {
 
 #[tokio::test]
 async fn album_includes_music_videos_as_tracks() {
-    let album = r#"{"data":{"id":"1753101056","name":"Four Me (Apple Music Edition) - EP","artistName":"Karan Aujla"}}"#;
-    let tracks = r#"{"type":"songs","items":[{"id":"1753101068","type":"songs","name":"IDK HOW","artistName":"Karan Aujla","durationMs":180000},{"id":"1753101549","type":"music-videos","name":"Up Next: Karan Aujla (Exclusive)","artistName":"Karan Aujla","durationMs":289000}],"page":{"offset":0,"limit":100,"total":2,"next":null}}"#;
+    let album = r#"{"data":[{"id":"1753101056","type":"albums","attributes":{"name":"Four Me (Apple Music Edition) - EP","artistName":"Karan Aujla"},"relationships":{"tracks":{"data":[{"id":"1753101068","type":"songs","attributes":{"name":"IDK HOW","artistName":"Karan Aujla","durationInMillis":180000}},{"id":"1753101549","type":"music-videos","attributes":{"name":"Up Next: Karan Aujla (Exclusive)","artistName":"Karan Aujla","durationInMillis":289000}}]}}}]}"#;
     let mut fake = FakeTransport::new();
-    fake.on("albums/1753101056?", album);
-    fake.on("albums/1753101056/collections/tracks", tracks);
-    let catalog = configured_catalog(fake);
+    fake.on("/v1/catalog/us/albums/1753101056?", album);
+    let catalog = configured_catalog(fake).await;
     let res = catalog
         .fetch_album_tracks("1753101056", "us")
         .await
@@ -521,10 +659,10 @@ async fn album_includes_music_videos_as_tracks() {
 
 #[tokio::test]
 async fn fetch_track_supports_music_videos() {
-    let json = r#"{"track":{"id":"1753101549","type":"music-videos","name":"Up Next: Karan Aujla (Exclusive)","artistName":"Karan Aujla","durationMs":289000}}"#;
+    let json = r#"{"data":[{"id":"1753101549","type":"music-videos","attributes":{"name":"Up Next: Karan Aujla (Exclusive)","artistName":"Karan Aujla","durationInMillis":289000}}]}"#;
     let mut fake = FakeTransport::new();
-    fake.on("tracks/1753101549?", json);
-    let catalog = configured_catalog(fake);
+    fake.on("/v1/catalog/us/music-videos/1753101549?", json);
+    let catalog = configured_catalog(fake).await;
     let meta = catalog
         .fetch_track_meta("1753101549", "us")
         .await
@@ -536,16 +674,79 @@ async fn fetch_track_supports_music_videos() {
 #[tokio::test]
 async fn fetch_track_rejects_response_without_track_data() {
     let mut fake = FakeTransport::new();
-    fake.on("tracks/999999999?", r#"{"data":{"id":"999999999"}}"#);
-    let catalog = configured_catalog(fake);
+    fake.on("/v1/catalog/us/songs/999999999?", r#"{"data":[]}"#);
+    let catalog = configured_catalog(fake).await;
     let err = catalog
         .fetch_track_meta("999999999", "us")
         .await
         .expect_err("response without a track should be rejected");
     match err {
         CatalogError::Message(msg) => {
-            assert_eq!(msg, "Lyricsporn returned no metadata for track 999999999");
+            assert_eq!(msg, "Apple Music returned no metadata for track 999999999");
         }
         other => panic!("expected CatalogError::Message, got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn playlist_client_batches_isrc_and_paginates_tracks() {
+    let mut fake = FakeTransport::new();
+    fake.with_scrape_routes();
+    fake.on(
+        "/v1/catalog/us/playlists/pl.123?include=tracks",
+        r#"{
+            "data": [{
+                "id": "pl.123",
+                "type": "playlists",
+                "attributes": {
+                    "name": "Top Hits",
+                    "curatorName": "Apple Music",
+                    "description": { "standard": "Weekly hits" }
+                },
+                "relationships": {
+                    "tracks": {
+                        "data": [
+                            { "id": "10", "type": "songs", "attributes": { "name": "Track A", "artistName": "Artist A", "durationInMillis": 180000 } }
+                        ],
+                        "next": "/v1/catalog/us/playlists/pl.123/tracks?offset=100"
+                    }
+                }
+            }]
+        }"#,
+    );
+    fake.on(
+        "/v1/catalog/us/playlists/pl.123/tracks?offset=100",
+        r#"{
+            "data": [
+                { "id": "11", "type": "songs", "attributes": { "name": "Track B", "artistName": "Artist B", "durationInMillis": 210000 } }
+            ]
+        }"#,
+    );
+    fake.on(
+        "/v1/catalog/us?ids[songs]=10%2C11",
+        r#"{
+            "data": [
+                { "id": "10", "type": "songs", "attributes": { "isrc": "US10" } },
+                { "id": "11", "type": "songs", "attributes": { "isrc": "US11" } }
+            ]
+        }"#,
+    );
+
+    let client = PlaylistClient::new(fake);
+    let playlist = client
+        .fetch_playlist_tracks("pl.123", "us")
+        .await
+        .expect("playlist");
+    assert_eq!(playlist.title, "Top Hits");
+    assert_eq!(playlist.curator_name.as_deref(), Some("Apple Music"));
+    assert_eq!(playlist.description.as_deref(), Some("Weekly hits"));
+    assert_eq!(playlist.tracks.len(), 2);
+    assert_eq!(playlist.tracks[1].title, "Track B");
+
+    let isrcs = client
+        .fetch_songs_isrc(&["10".into(), "11".into()], "us")
+        .await
+        .expect("batch isrc");
+    assert_eq!(isrcs.get("10").map(String::as_str), Some("US10"));
+    assert_eq!(isrcs.get("11").map(String::as_str), Some("US11"));
 }

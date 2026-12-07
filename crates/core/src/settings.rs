@@ -1,7 +1,4 @@
-use std::{
-    collections::HashMap,
-    sync::{Arc, RwLock},
-};
+use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -13,48 +10,6 @@ pub const FALLBACK_STOREFRONT: &str = "in";
 
 fn default_storefront() -> String {
     FALLBACK_STOREFRONT.to_string()
-}
-
-pub fn normalize_lyricsporn_api_url(value: &str) -> Option<String> {
-    let trimmed = value.trim().trim_end_matches('/');
-    let parsed = reqwest::Url::parse(trimmed).ok()?;
-    if !matches!(parsed.scheme(), "http" | "https")
-        || parsed.host_str().is_none()
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.query().is_some()
-        || parsed.fragment().is_some()
-    {
-        return None;
-    }
-    Some(trimmed.to_owned())
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct LyricspornApiEndpoint(Arc<RwLock<Option<String>>>);
-
-impl LyricspornApiEndpoint {
-    pub fn new(value: Option<&str>) -> Self {
-        let endpoint = Self::default();
-        endpoint.set(value);
-        endpoint
-    }
-
-    pub fn get(&self) -> Option<String> {
-        self.0.read().expect("Lyricsporn URL lock poisoned").clone()
-    }
-
-    pub fn set(&self, value: Option<&str>) -> bool {
-        let value = match value {
-            Some(value) => match normalize_lyricsporn_api_url(value) {
-                Some(value) => Some(value),
-                None => return false,
-            },
-            None => None,
-        };
-        *self.0.write().expect("Lyricsporn URL lock poisoned") = value;
-        true
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -105,8 +60,6 @@ pub struct BotSettings {
     #[serde(default = "default_storefront")]
     pub default_storefront: String,
 
-    #[serde(default)]
-    pub lyricsporn_api_url: Option<String>,
     #[serde(flatten, default)]
     pub extra: HashMap<String, serde_json::Value>,
 }
@@ -122,7 +75,6 @@ impl Default for BotSettings {
             multi_link_rip_enabled: true,
             apple_rip_enabled: true,
             default_storefront: default_storefront(),
-            lyricsporn_api_url: None,
             extra: HashMap::new(),
         }
     }

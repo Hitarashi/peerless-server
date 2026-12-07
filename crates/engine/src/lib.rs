@@ -1,5 +1,6 @@
 pub mod filename;
 pub mod limits;
+pub mod lyrics;
 pub mod orchestrator;
 pub mod progress;
 pub mod queue;

@@ -1,4 +1,4 @@
-//! Synchronous TTL + LRU map for cached Lyricsporn responses.
+//! Synchronous TTL + LRU map for cached Apple Music catalog responses.
 //!
 //! Deliberately not moka (the workspace's cache elsewhere): this cache is read and
 //! written from synchronous `Catalog` helpers behind a plain `Mutex`, and its eviction

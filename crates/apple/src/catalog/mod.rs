@@ -1,18 +1,23 @@
+pub mod auth;
 mod cache;
 mod transport;
 
 use std::{
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
+use auth::{
+    AppleMusicAuth, TOKEN_SCRAPE_TIMEOUT, TokenScrapeError, apple_api_headers, apple_scrape_headers,
+};
 use cache::Cache;
 use music::{AlbumTracks, ArtistTracks, TrackMeta, url::urlencode};
 use serde_json::Value;
 use tracing::{debug, info, warn};
 pub use transport::{ReqwestTransport, Transport, TransportError};
 
-const LYRICSPORN_USER_AGENT: &str = "peerless-server";
+const AMP_API_BASE: &str = "https://amp-api.music.apple.com";
 const TRACK_TIMEOUT: Duration = Duration::from_secs(15);
 const COLLECTION_TIMEOUT: Duration = Duration::from_secs(30);
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(15);
@@ -26,6 +31,8 @@ pub enum CatalogError {
     Message(String),
     #[error("transport error: {0}")]
     Transport(#[from] TransportError),
+    #[error("Apple Music developer token error: {0}")]
+    Token(#[from] TokenScrapeError),
     #[error("bad JSON: {0}")]
     Json(#[from] serde_json::Error),
 }
@@ -138,68 +145,45 @@ impl CachedValue for Vec<String> {
 
 struct TrackContext {
     album_id: Option<String>,
+    artist_id: Option<String>,
     album_name: Option<String>,
     album_artist: Option<String>,
-    artist_id: Option<String>,
     track_count: Option<i64>,
     artwork_url: Option<String>,
-}
-
-impl TrackContext {
-    fn from_album(album: &Value, album_id: &str, fallback_artist: Option<&str>) -> Self {
-        Self {
-            album_id: Some(album_id.to_owned()),
-            album_name: string(album, "name").map(ToOwned::to_owned),
-            album_artist: string(album, "artistName")
-                .or(fallback_artist)
-                .map(ToOwned::to_owned),
-            artist_id: album_artist_id(album),
-            track_count: integer(album, "trackCount"),
-            artwork_url: artwork_url(album, 1000),
-        }
-    }
+    record_label: Option<String>,
+    copyright: Option<String>,
+    upc: Option<String>,
 }
 
 pub struct Catalog<T: Transport> {
     transport: T,
-    api_endpoint: engine::settings::LyricspornApiEndpoint,
+    auth: AppleMusicAuth,
     cache: Mutex<Cache<CacheValue>>,
     max_cache: usize,
 }
 
 impl<T: Transport> Catalog<T> {
     pub fn new(transport: T) -> Self {
-        Self::with_endpoint(
-            transport,
-            engine::settings::LyricspornApiEndpoint::default(),
-        )
+        Self::with_auth(transport, AppleMusicAuth::new())
     }
 
-    pub fn with_endpoint(
-        transport: T,
-        api_endpoint: engine::settings::LyricspornApiEndpoint,
-    ) -> Self {
-        Self::with_limits_and_endpoint(transport, 500, Duration::from_secs(10 * 60), api_endpoint)
+    pub fn with_auth(transport: T, auth: AppleMusicAuth) -> Self {
+        Self::with_limits_and_auth(transport, 500, Duration::from_secs(10 * 60), auth)
     }
 
     pub fn with_limits(transport: T, max_cache: usize, ttl: Duration) -> Self {
-        Self::with_limits_and_endpoint(
-            transport,
-            max_cache,
-            ttl,
-            engine::settings::LyricspornApiEndpoint::default(),
-        )
+        Self::with_limits_and_auth(transport, max_cache, ttl, AppleMusicAuth::new())
     }
 
-    pub fn with_limits_and_endpoint(
+    pub fn with_limits_and_auth(
         transport: T,
         max_cache: usize,
         ttl: Duration,
-        api_endpoint: engine::settings::LyricspornApiEndpoint,
+        auth: AppleMusicAuth,
     ) -> Self {
         Self {
             transport,
-            api_endpoint,
+            auth,
             cache: Mutex::new(Cache::new(max_cache, ttl)),
             max_cache,
         }
@@ -217,12 +201,6 @@ impl<T: Transport> Catalog<T> {
         &self.transport
     }
 
-    fn configured_api_url(&self) -> Result<String, CatalogError> {
-        self.api_endpoint
-            .get()
-            .ok_or_else(|| CatalogError::Message("Lyricsporn API URL is not configured".to_owned()))
-    }
-
     fn get_cached(&self, key: &str) -> Option<CacheValue> {
         self.cache
             .lock()
@@ -237,65 +215,62 @@ impl<T: Transport> Catalog<T> {
             .set(key, value, Instant::now());
     }
 
+    async fn fetch_scrape_text(&self, url: String) -> Result<String, CatalogError> {
+        let headers = apple_scrape_headers();
+        self.transport
+            .get_with_headers(&url, &headers, TOKEN_SCRAPE_TIMEOUT)
+            .await
+            .map_err(CatalogError::Transport)
+    }
+
+    async fn get_authorized_raw(
+        &self,
+        url: &str,
+        timeout: Duration,
+        context: &str,
+    ) -> Result<String, CatalogError> {
+        let mut token = self
+            .auth
+            .token(|scrape_url| self.fetch_scrape_text(scrape_url))
+            .await?;
+
+        let response = {
+            let owned = apple_api_headers(&token);
+            let headers: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            self.transport
+                .get_with_headers(url, &headers, timeout)
+                .await
+        };
+
+        let result = match response {
+            Err(TransportError::Status { status: 401 | 403 }) => {
+                token = self
+                    .auth
+                    .refresh_after_unauthorized(&token, |scrape_url| {
+                        self.fetch_scrape_text(scrape_url)
+                    })
+                    .await?;
+                let owned = apple_api_headers(&token);
+                let headers: Vec<(&str, &str)> =
+                    owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
+                self.transport
+                    .get_with_headers(url, &headers, timeout)
+                    .await
+            }
+            other => other,
+        };
+
+        result.map_err(|error| map_transport_error(error, context))
+    }
+
     async fn get_json(
         &self,
         url: &str,
         timeout: Duration,
         context: &str,
     ) -> Result<Value, CatalogError> {
-        let body = self
-            .transport
-            .get(url, LYRICSPORN_USER_AGENT, timeout)
-            .await
-            .map_err(|error| match error {
-                TransportError::Fetch { elapsed_ms, source } => CatalogError::Message(format!(
-                    "Lyricsporn {context} request failed after {elapsed_ms}ms: {source}"
-                )),
-                TransportError::Status { status: 404 } => {
-                    CatalogError::Message(format!("Lyricsporn {context} was not found"))
-                }
-                TransportError::Status { status } => CatalogError::Message(format!(
-                    "Lyricsporn {context} request failed (HTTP {status})"
-                )),
-            })?;
+        let body = self.get_authorized_raw(url, timeout, context).await?;
         Ok(serde_json::from_str(&body)?)
-    }
-
-    async fn fetch_collection_items(
-        &self,
-        resource: &str,
-        resource_id: &str,
-        collection: &str,
-        storefront: &str,
-    ) -> Result<Vec<Value>, CatalogError> {
-        let api_url = self.configured_api_url()?;
-        let mut url = format!(
-            "{api_url}/{}/{}/collections/{}?storefront={}&limit={}&offset=0&artworkSize=1000",
-            resource,
-            urlencode(resource_id),
-            collection,
-            urlencode(storefront),
-            COLLECTION_PAGE_SIZE
-        );
-        let mut items = Vec::new();
-
-        for _ in 0..101 {
-            let body = self
-                .get_json(&url, COLLECTION_TIMEOUT, "catalog collection")
-                .await?;
-            if let Some(page_items) = body.get("items").and_then(Value::as_array) {
-                items.extend(page_items.iter().cloned());
-            }
-            let Some(next) = body
-                .pointer("/page/next")
-                .and_then(Value::as_str)
-                .filter(|next| !next.is_empty())
-            else {
-                break;
-            };
-            url = collection_next_url(&url, next, &api_url);
-        }
-        Ok(items)
     }
 
     async fn do_fetch_track_meta(
@@ -303,19 +278,35 @@ impl<T: Transport> Catalog<T> {
         track_id: &str,
         storefront: &str,
     ) -> Result<TrackMeta, CatalogError> {
-        let api_url = self.configured_api_url()?;
-        let url = format!(
-            "{api_url}/tracks/{}?storefront={}&include=artwork,artists,album&artworkSize=1000",
+        let song_url = format!(
+            "{AMP_API_BASE}/v1/catalog/{}/songs/{}?include=albums,artists",
+            urlencode(storefront),
             urlencode(track_id),
-            urlencode(storefront)
         );
-        let response = self.get_json(&url, TRACK_TIMEOUT, "track metadata").await?;
-        let track = response.get("track").ok_or_else(|| {
+        let response = match self
+            .get_json(&song_url, TRACK_TIMEOUT, "track metadata")
+            .await
+        {
+            Ok(val) => val,
+            Err(CatalogError::Message(msg)) if msg.contains("was not found") => {
+                let mv_url = format!(
+                    "{AMP_API_BASE}/v1/catalog/{}/music-videos/{}?include=albums,artists",
+                    urlencode(storefront),
+                    urlencode(track_id),
+                );
+                self.get_json(&mv_url, TRACK_TIMEOUT, "track metadata")
+                    .await?
+            }
+            Err(error) => return Err(error),
+        };
+
+        let included = index_included(&response);
+        let track = first_data_resource(&response).ok_or_else(|| {
             CatalogError::Message(format!(
-                "Lyricsporn returned no metadata for track {track_id}"
+                "Apple Music returned no metadata for track {track_id}"
             ))
         })?;
-        let mut meta = map_track(track, None, None);
+        let mut meta = map_resource_track(track, &included, None, None);
         if meta.id.is_empty() {
             meta.id = track_id.to_owned();
         }
@@ -327,54 +318,89 @@ impl<T: Transport> Catalog<T> {
         album_id: &str,
         storefront: &str,
     ) -> Result<AlbumTracks, CatalogError> {
-        let api_url = self.configured_api_url()?;
         let album_url = format!(
-            "{api_url}/albums/{}?storefront={}&include=artists&limit=100&artworkSize=1000",
+            "{AMP_API_BASE}/v1/catalog/{}/albums/{}?include=artists,tracks",
+            urlencode(storefront),
             urlencode(album_id),
-            urlencode(storefront)
         );
         let album_response = self
             .get_json(&album_url, COLLECTION_TIMEOUT, "album metadata")
             .await?;
-        let album = album_response.get("data").ok_or_else(|| {
-            CatalogError::Message(format!("Lyricsporn found no album matching ID {album_id}"))
+        let album = first_data_resource(&album_response).ok_or_else(|| {
+            CatalogError::Message(format!("Apple Music found no album matching ID {album_id}"))
         })?;
-        let items = self
-            .fetch_collection_items("albums", album_id, "tracks", storefront)
-            .await?;
-        if items.is_empty() {
+        let included = index_included(&album_response);
+
+        let mut raw_items: Vec<Value> = album
+            .pointer("/relationships/tracks/data")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut next = album
+            .pointer("/relationships/tracks/next")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let mut page_url = album_url;
+
+        for _ in 0..100 {
+            let Some(next_path) = next.take() else {
+                break;
+            };
+            let next_url = collection_next_url(&page_url, &next_path);
+            let page = self
+                .get_json(&next_url, COLLECTION_TIMEOUT, "album tracks page")
+                .await?;
+            if let Some(data) = page.get("data").and_then(Value::as_array) {
+                raw_items.extend(data.iter().cloned());
+            }
+            page_url = next_url;
+            next = page
+                .get("next")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+        }
+
+        if raw_items.is_empty() {
             return Err(CatalogError::Message(format!(
-                "Lyricsporn found no tracks for album {album_id}"
+                "Apple Music found no tracks for album {album_id}"
             )));
         }
 
-        let context = TrackContext::from_album(album, album_id, None);
-        let track_count = context
-            .track_count
-            .or_else(|| i64::try_from(items.len()).ok());
-        let mut tracks: Vec<TrackMeta> = items
+        let attrs = resource_attrs(album);
+        let track_count = integer(attrs, "trackCount").unwrap_or(raw_items.len() as i64);
+        let context = TrackContext {
+            album_id: Some(album_id.to_owned()),
+            artist_id: album_artist_id(album, &included),
+            album_name: string(attrs, "name").map(ToOwned::to_owned),
+            album_artist: string(attrs, "artistName").map(ToOwned::to_owned),
+            track_count: Some(track_count),
+            artwork_url: artwork_url(attrs, 1000),
+            record_label: string(attrs, "recordLabel").map(ToOwned::to_owned),
+            copyright: string(attrs, "copyright").map(ToOwned::to_owned),
+            upc: string(attrs, "upc").map(ToOwned::to_owned),
+        };
+        let mut tracks: Vec<TrackMeta> = raw_items
             .iter()
             .enumerate()
             .map(|(index, item)| {
-                let mut track = map_track(item, Some(&context), Some(index as i64 + 1));
-                if track.track_count.is_none() {
-                    track.track_count = track_count;
-                }
-                track
+                map_resource_track(item, &included, Some(&context), Some((index + 1) as i64))
             })
             .collect();
-        let disc_count = tracks.iter().filter_map(|track| track.disc_number).max();
-        for track in &mut tracks {
-            track.disc_count = disc_count;
+        let album_meta = map_album(album, album_id, &tracks, Some(track_count), &included);
+        if let Some(max_disc) = album_meta.disc_count {
+            for track in &mut tracks {
+                if track.disc_count.is_none() {
+                    track.disc_count = Some(max_disc);
+                }
+            }
         }
-        let album_meta = map_album(album, album_id, &tracks, track_count);
-
         info!(
             album_id,
             album = %album_meta.album,
-            artist = %album_meta.artist,
-            track_count = tracks.len(),
-            "Lyricsporn album resolved"
+            tracks = tracks.len(),
+            "Apple Music album resolved"
         );
         Ok(AlbumTracks {
             album: album_meta,
@@ -387,9 +413,28 @@ impl<T: Transport> Catalog<T> {
         artist_id: &str,
         storefront: &str,
     ) -> Result<Vec<String>, CatalogError> {
-        let items = self
-            .fetch_collection_items("artists", artist_id, "albums", storefront)
-            .await?;
+        let mut url = format!(
+            "{AMP_API_BASE}/v1/catalog/{}/artists/{}/albums?limit={COLLECTION_PAGE_SIZE}",
+            urlencode(storefront),
+            urlencode(artist_id),
+        );
+        let mut items = Vec::new();
+        for _ in 0..101 {
+            let body = self
+                .get_json(&url, COLLECTION_TIMEOUT, "artist albums")
+                .await?;
+            if let Some(page_items) = body.get("data").and_then(Value::as_array) {
+                items.extend(page_items.iter().cloned());
+            }
+            let Some(next) = body
+                .get("next")
+                .and_then(Value::as_str)
+                .filter(|next| !next.is_empty())
+            else {
+                break;
+            };
+            url = collection_next_url(&url, next);
+        }
         Ok(unique_ids(&items))
     }
 
@@ -398,80 +443,61 @@ impl<T: Transport> Catalog<T> {
         artist_id: &str,
         storefront: &str,
     ) -> Result<ArtistTracks, CatalogError> {
-        let api_url = self.configured_api_url()?;
         let artist_url = format!(
-            "{api_url}/artists/{}?storefront={}&include=albums&limit=100&artworkSize=1000",
+            "{AMP_API_BASE}/v1/catalog/{}/artists/{}",
+            urlencode(storefront),
             urlencode(artist_id),
-            urlencode(storefront)
         );
         let artist_response = self
-            .get_json(&artist_url, COLLECTION_TIMEOUT, "artist metadata")
+            .get_json(&artist_url, TRACK_TIMEOUT, "artist metadata")
             .await?;
-        let artist = artist_response.get("data").ok_or_else(|| {
+        let artist = first_data_resource(&artist_response).ok_or_else(|| {
             CatalogError::Message(format!(
-                "Lyricsporn found no artist matching ID {artist_id}"
+                "Apple Music found no artist matching ID {artist_id}"
             ))
         })?;
-        let artist_name = string(artist, "name")
+        let artist_attrs = resource_attrs(artist);
+        let artist_name = string(artist_attrs, "name")
             .unwrap_or("Unknown Artist")
             .to_owned();
-        let albums = self
-            .fetch_collection_items("artists", artist_id, "albums", storefront)
+        let album_ids = self
+            .do_fetch_artist_album_ids(artist_id, storefront)
             .await?;
+        let mut seen = HashSet::new();
         let mut tracks = Vec::new();
-        let mut seen_track_ids = std::collections::HashSet::new();
-        let mut first_error = None;
 
-        for album in &albums {
-            let Some(album_id) = string(album, "id") else {
-                continue;
-            };
-            let album_name = string(album, "name").unwrap_or_default();
-            let context = TrackContext {
-                album_id: Some(album_id.to_owned()),
-                album_name: Some(album_name.to_owned()),
-                album_artist: Some(
-                    string(album, "artistName")
-                        .unwrap_or(&artist_name)
-                        .to_owned(),
-                ),
-                artist_id: Some(artist_id.to_owned()),
-                track_count: integer(album, "trackCount"),
-                artwork_url: artwork_url(album, 1000),
-            };
-            match self
-                .fetch_collection_items("albums", album_id, "tracks", storefront)
-                .await
-            {
-                Ok(album_tracks) => {
-                    for (index, item) in album_tracks.iter().enumerate() {
-                        let track = map_track(item, Some(&context), Some(index as i64 + 1));
-                        if !track.id.is_empty() && seen_track_ids.insert(track.id.clone()) {
+        for album_id in album_ids {
+            match self.do_fetch_album_tracks(&album_id, storefront).await {
+                Ok(album) => {
+                    for track in album.tracks {
+                        if !track.id.is_empty() && seen.insert(track.id.clone()) {
                             tracks.push(track);
                         }
                     }
                 }
                 Err(error) => {
-                    first_error.get_or_insert(error);
-                    debug!(album_id, error = %first_error.as_ref().expect("just inserted"), "Skipping unavailable artist album");
+                    warn!(
+                        artist_id,
+                        album_id = %album_id,
+                        error = %error,
+                        "Skipping artist album during track expansion"
+                    );
                 }
             }
         }
 
         if tracks.is_empty() {
-            return Err(first_error.unwrap_or_else(|| {
-                CatalogError::Message(format!("Lyricsporn found no tracks for artist {artist_id}"))
-            }));
+            return Err(CatalogError::Message(format!(
+                "Apple Music found no tracks for artist {artist_id}"
+            )));
         }
-        if artist_name == "Unknown Artist" {
-            info!(
-                artist_id,
-                tracks = tracks.len(),
-                "Lyricsporn artist resolved"
-            );
-        } else {
-            info!(artist_id, artist = %artist_name, tracks = tracks.len(), "Lyricsporn artist resolved");
-        }
+
+        info!(
+            artist_id,
+            artist = %artist_name,
+            tracks = tracks.len(),
+            "Apple Music artist resolved"
+        );
         Ok(ArtistTracks {
             artist_id: artist_id.to_owned(),
             artist_name,
@@ -479,49 +505,73 @@ impl<T: Transport> Catalog<T> {
         })
     }
 
+    async fn fetch_cached_with_fallback<V, F, Fut>(
+        &self,
+        key_prefix: &str,
+        id: &str,
+        storefront: &str,
+        missing_label: &str,
+        fetcher: F,
+    ) -> Result<V, CatalogError>
+    where
+        V: CachedValue,
+        F: Fn(String) -> Fut,
+        Fut: std::future::Future<Output = Result<V, CatalogError>>,
+    {
+        let storefront = normalize_storefront(storefront);
+        let key = format!("{key_prefix}:{storefront}:{id}");
+        if let Some(cached) = self.get_cached(&key).as_ref().and_then(V::from_value) {
+            return Ok(cached);
+        }
+
+        let mut last_error = None;
+        for region in storefront_fallbacks(&storefront) {
+            match fetcher(region.clone()).await {
+                Ok(value) => {
+                    self.set_cached(&key, value.clone().into_value());
+                    return Ok(value);
+                }
+                Err(error) => {
+                    debug!(
+                        id,
+                        storefront = %region,
+                        "Apple Music {missing_label} lookup missed storefront"
+                    );
+                    if last_error.is_none() {
+                        last_error = Some(error);
+                    }
+                }
+            }
+        }
+
+        if let Some(error) = last_error {
+            debug!(
+                id,
+                storefront = %storefront,
+                error = %error,
+                "Apple Music {missing_label} lookup failed for all storefronts"
+            );
+            return Err(error);
+        }
+
+        Err(CatalogError::Message(format!(
+            "Apple Music found no {missing_label} matching ID {id}"
+        )))
+    }
+
     pub async fn fetch_track_meta(
         &self,
         track_id: &str,
         storefront: &str,
     ) -> Result<TrackMeta, CatalogError> {
-        let storefront = normalize_storefront(storefront);
-        let api_url = self.configured_api_url()?;
-        let key = format!("{api_url}|track:{storefront}:{track_id}");
-        if let Some(value) = self
-            .get_cached(&key)
-            .and_then(|value| TrackMeta::from_value(&value))
-        {
-            return Ok(value);
-        }
-        let mut original_error = None;
-        let storefronts = storefront_fallbacks(&storefront);
-        for region in &storefronts {
-            match self.do_fetch_track_meta(track_id, region).await {
-                Ok(meta) => {
-                    self.set_cached(&key, meta.clone().into_value());
-                    return Ok(meta);
-                }
-                Err(error) => {
-                    if original_error.is_none() {
-                        original_error = Some(error);
-                    }
-                    debug!(track_id, storefront = %region, "Lyricsporn track lookup missed storefront");
-                }
-            }
-        }
-        if let Some(error) = original_error {
-            warn!(
-                track_id,
-                configured_api_url = %api_url,
-                storefront = %storefront,
-                error = %error,
-                "Lyricsporn track lookup failed for all storefronts"
-            );
-            return Err(error);
-        }
-        Err(CatalogError::Message(format!(
-            "Lyricsporn found no song matching track ID {track_id}"
-        )))
+        self.fetch_cached_with_fallback(
+            "track",
+            track_id,
+            storefront,
+            "song",
+            |region| async move { self.do_fetch_track_meta(track_id, &region).await },
+        )
+        .await
     }
 
     pub async fn fetch_album_tracks(
@@ -529,33 +579,14 @@ impl<T: Transport> Catalog<T> {
         album_id: &str,
         storefront: &str,
     ) -> Result<AlbumTracks, CatalogError> {
-        let storefront = normalize_storefront(storefront);
-        let api_url = self.configured_api_url()?;
-        let key = format!("{api_url}|album:{storefront}:{album_id}");
-        if let Some(value) = self
-            .get_cached(&key)
-            .and_then(|value| AlbumTracks::from_value(&value))
-        {
-            return Ok(value);
-        }
-        let mut original_error = None;
-        for region in storefront_fallbacks(&storefront) {
-            match self.do_fetch_album_tracks(album_id, &region).await {
-                Ok(album) => {
-                    self.set_cached(&key, album.clone().into_value());
-                    return Ok(album);
-                }
-                Err(error) => {
-                    if original_error.is_none() {
-                        original_error = Some(error);
-                    }
-                    debug!(album_id, storefront = %region, "Lyricsporn album lookup missed storefront");
-                }
-            }
-        }
-        Err(original_error.unwrap_or_else(|| {
-            CatalogError::Message(format!("Lyricsporn found no album matching ID {album_id}"))
-        }))
+        self.fetch_cached_with_fallback(
+            "album",
+            album_id,
+            storefront,
+            "album",
+            |region| async move { self.do_fetch_album_tracks(album_id, &region).await },
+        )
+        .await
     }
 
     pub async fn fetch_artist_tracks(
@@ -563,35 +594,14 @@ impl<T: Transport> Catalog<T> {
         artist_id: &str,
         storefront: &str,
     ) -> Result<ArtistTracks, CatalogError> {
-        let storefront = normalize_storefront(storefront);
-        let api_url = self.configured_api_url()?;
-        let key = format!("{api_url}|artist:{storefront}:{artist_id}");
-        if let Some(value) = self
-            .get_cached(&key)
-            .and_then(|value| ArtistTracks::from_value(&value))
-        {
-            return Ok(value);
-        }
-        let mut original_error = None;
-        for region in storefront_fallbacks(&storefront) {
-            match self.do_fetch_artist_tracks(artist_id, &region).await {
-                Ok(artist) => {
-                    self.set_cached(&key, artist.clone().into_value());
-                    return Ok(artist);
-                }
-                Err(error) => {
-                    if original_error.is_none() {
-                        original_error = Some(error);
-                    }
-                    debug!(artist_id, storefront = %region, "Lyricsporn artist lookup missed storefront");
-                }
-            }
-        }
-        Err(original_error.unwrap_or_else(|| {
-            CatalogError::Message(format!(
-                "Lyricsporn found no artist matching ID {artist_id}"
-            ))
-        }))
+        self.fetch_cached_with_fallback(
+            "artist",
+            artist_id,
+            storefront,
+            "artist",
+            |region| async move { self.do_fetch_artist_tracks(artist_id, &region).await },
+        )
+        .await
     }
 
     pub async fn fetch_artist_album_ids(
@@ -600,80 +610,78 @@ impl<T: Transport> Catalog<T> {
         storefront: &str,
     ) -> Result<Vec<String>, CatalogError> {
         let storefront = normalize_storefront(storefront);
-        let api_url = self.configured_api_url()?;
-        let key = format!("{api_url}|artist_albums:{storefront}:{artist_id}");
-        if let Some(value) = self
-            .get_cached(&key)
-            .and_then(|value| Vec::<String>::from_value(&value))
-        {
-            return Ok(value);
+        let key = format!("artist_albums:{storefront}:{artist_id}");
+        if let Some(CacheValue::ArtistAlbumIds(ids)) = self.get_cached(&key) {
+            return Ok(ids);
         }
-        let mut original_error = None;
+
+        let mut last_error = None;
         for region in storefront_fallbacks(&storefront) {
             match self.do_fetch_artist_album_ids(artist_id, &region).await {
                 Ok(ids) if !ids.is_empty() => {
-                    self.set_cached(&key, ids.clone().into_value());
+                    self.set_cached(&key, CacheValue::ArtistAlbumIds(ids.clone()));
                     return Ok(ids);
                 }
                 Ok(_) => {
-                    original_error.get_or_insert_with(|| {
+                    last_error.get_or_insert_with(|| {
                         CatalogError::Message(format!(
-                            "Lyricsporn found no albums for artist {artist_id}"
+                            "Apple Music found no albums for artist {artist_id}"
                         ))
                     });
                 }
                 Err(error) => {
-                    original_error.get_or_insert(error);
+                    last_error.get_or_insert(error);
                 }
             }
         }
-        Err(original_error.unwrap_or_else(|| {
-            CatalogError::Message(format!("Lyricsporn found no albums for artist {artist_id}"))
+        Err(last_error.unwrap_or_else(|| {
+            CatalogError::Message(format!(
+                "Apple Music found no albums for artist {artist_id}"
+            ))
         }))
     }
 
     async fn do_search_catalog(
         &self,
         term: &str,
-        limit: i64,
+        limit: usize,
         storefront: &str,
     ) -> Result<Vec<TrackMeta>, CatalogError> {
         let limit = limit.clamp(1, 25);
-        let api_url = self.configured_api_url()?;
         let url = format!(
-            "{api_url}/catalog/search?term={}&storefront={}&types=songs&limit={limit}&artworkSize=1000",
+            "{AMP_API_BASE}/v1/catalog/{}/search?term={}&types=songs&limit={limit}&include=albums,artists",
+            urlencode(storefront),
             urlencode(term),
-            urlencode(storefront)
         );
         let response = match self.get_json(&url, SEARCH_TIMEOUT, "catalog search").await {
-            Ok(response) => response,
+            Ok(body) => body,
             Err(error) => {
-                warn!(term, storefront, error = %error, "Lyricsporn catalog search failed");
+                warn!(term, storefront, error = %error, "Apple Music catalog search failed");
                 return Ok(Vec::new());
             }
         };
-        Ok(response
-            .pointer("/results/songs/items")
+        let included = index_included(&response);
+        let Some(items) = response
+            .pointer("/results/songs/data")
             .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .map(|item| map_track(item, None, None))
-            .filter(|track| !track.id.is_empty())
+        else {
+            return Ok(Vec::new());
+        };
+        Ok(items
+            .iter()
+            .map(|item| map_resource_track(item, &included, None, None))
             .collect())
     }
 
     pub async fn search_catalog(
         &self,
         term: &str,
-        limit: i64,
+        limit: usize,
         storefront: &str,
     ) -> Result<Vec<TrackMeta>, CatalogError> {
         let storefront = normalize_storefront(storefront);
         let clean_term = term.trim().to_lowercase();
-        let Ok(api_url) = self.configured_api_url() else {
-            return Ok(Vec::new());
-        };
-        let key = format!("{api_url}|search:{storefront}:{limit}:{clean_term}");
+        let key = format!("search:{storefront}:{limit}:{clean_term}");
         if let Some(CacheValue::Search(tracks)) = self.get_cached(&key) {
             return Ok(tracks);
         }
@@ -689,25 +697,63 @@ impl<T: Transport> Catalog<T> {
     }
 }
 
-fn collection_next_url(current_url: &str, next: &str, api_url: &str) -> String {
+fn map_transport_error(error: TransportError, context: &str) -> CatalogError {
+    match error {
+        TransportError::Fetch { elapsed_ms, source } => CatalogError::Message(format!(
+            "Apple Music {context} request failed after {elapsed_ms}ms: {source}"
+        )),
+        TransportError::Status { status: 404 } => {
+            CatalogError::Message(format!("Apple Music {context} was not found"))
+        }
+        TransportError::Status { status } => CatalogError::Message(format!(
+            "Apple Music {context} request failed (HTTP {status})"
+        )),
+    }
+}
+
+fn collection_next_url(current_url: &str, next: &str) -> String {
     if next.starts_with("http://") || next.starts_with("https://") {
         next.to_owned()
     } else if next.starts_with('/') {
         reqwest::Url::parse(current_url)
             .map(|url| format!("{}{next}", url.origin().ascii_serialization()))
-            .unwrap_or_else(|_| format!("{api_url}{next}"))
+            .unwrap_or_else(|_| format!("{AMP_API_BASE}{next}"))
     } else if next.starts_with('?') {
         format!(
             "{}{next}",
             current_url.split('?').next().unwrap_or(current_url)
         )
     } else {
-        format!("{api_url}/{next}")
+        format!("{AMP_API_BASE}/{next}")
     }
 }
 
+fn first_data_resource(response: &Value) -> Option<&Value> {
+    match response.get("data") {
+        Some(Value::Array(items)) => items.first(),
+        Some(obj @ Value::Object(_)) => Some(obj),
+        _ => None,
+    }
+}
+
+fn resource_attrs(resource: &Value) -> &Value {
+    resource.get("attributes").unwrap_or(resource)
+}
+
+fn index_included(response: &Value) -> HashMap<(String, String), Value> {
+    let mut map = HashMap::new();
+    if let Some(items) = response.get("included").and_then(Value::as_array) {
+        for item in items {
+            if let (Some(kind), Some(id)) = (string(item, "type"), string(item, "id")) {
+                map.insert((kind.to_owned(), id.to_owned()), item.clone());
+            }
+        }
+    }
+    map
+}
+
 fn unique_ids(items: &[Value]) -> Vec<String> {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     items
         .iter()
         .filter_map(|item| string(item, "id"))
@@ -731,12 +777,23 @@ fn integer(value: &Value, key: &str) -> Option<i64> {
         .or_else(|| number.as_f64().map(|n| n.round() as i64))
 }
 
-fn artwork_url(value: &Value, size: u16) -> Option<String> {
-    value
+fn artwork_url(attrs: &Value, size: u16) -> Option<String> {
+    attrs
         .pointer("/artwork/url")
         .and_then(Value::as_str)
         .filter(|url| !url.is_empty())
         .map(|url| format_artwork_url(url, size))
+}
+
+fn first_genre(attrs: &Value) -> Option<String> {
+    attrs
+        .get("genreNames")
+        .or_else(|| attrs.get("genres"))
+        .and_then(Value::as_array)
+        .and_then(|genres| genres.first())
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
 }
 
 fn id_from_url(url: Option<&str>) -> Option<String> {
@@ -746,80 +803,108 @@ fn id_from_url(url: Option<&str>) -> Option<String> {
         .then(|| id.to_owned())
 }
 
-fn album_artist_id(album: &Value) -> Option<String> {
-    album
-        .pointer("/collections/artists/items/0/id")
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned)
-        .or_else(|| id_from_url(string(album, "artistUrl")))
+fn related_resource<'a>(
+    item: &'a Value,
+    rel_name: &str,
+    kind: &str,
+    included: &'a HashMap<(String, String), Value>,
+) -> (Option<String>, Option<&'a Value>) {
+    let Some(rel_item) = item.pointer(&format!("/relationships/{rel_name}/data/0")) else {
+        return (None, None);
+    };
+    let id = string(rel_item, "id").map(ToOwned::to_owned);
+    let attrs = rel_item.get("attributes").or_else(|| {
+        id.as_deref()
+            .and_then(|id_val| included.get(&(kind.to_owned(), id_val.to_owned())))
+            .and_then(|res| res.get("attributes"))
+    });
+    (id, attrs)
 }
 
-fn map_track(item: &Value, context: Option<&TrackContext>, position: Option<i64>) -> TrackMeta {
+fn album_artist_id(album: &Value, included: &HashMap<(String, String), Value>) -> Option<String> {
+    related_resource(album, "artists", "artists", included)
+        .0
+        .or_else(|| id_from_url(string(resource_attrs(album), "url")))
+}
+
+fn map_resource_track(
+    item: &Value,
+    included: &HashMap<(String, String), Value>,
+    context: Option<&TrackContext>,
+    position: Option<i64>,
+) -> TrackMeta {
     let id = string(item, "id").unwrap_or_default().to_owned();
-    let artist = string(item, "artist")
-        .or_else(|| string(item, "artistName"))
+    let attrs = resource_attrs(item);
+
+    let (rel_album_id, rel_album_attrs) = related_resource(item, "albums", "albums", included);
+    let (rel_artist_id, _) = related_resource(item, "artists", "artists", included);
+
+    let artist = string(attrs, "artistName")
+        .or_else(|| string(attrs, "artist"))
         .unwrap_or("Unknown Artist")
         .to_owned();
-    let album = string(item, "album")
-        .or_else(|| string(item, "albumName"))
-        .or_else(|| context.and_then(|context| context.album_name.as_deref()))
+    let album = string(attrs, "albumName")
+        .or_else(|| rel_album_attrs.and_then(|a| string(a, "name")))
+        .or_else(|| context.and_then(|ctx| ctx.album_name.as_deref()))
         .unwrap_or_default()
         .to_owned();
-    let album_artist = string(item, "albumArtist")
-        .or_else(|| string(item, "albumArtistName"))
-        .or_else(|| context.and_then(|context| context.album_artist.as_deref()))
+    let album_artist = string(attrs, "albumArtistName")
+        .or_else(|| rel_album_attrs.and_then(|a| string(a, "artistName")))
+        .or_else(|| context.and_then(|ctx| ctx.album_artist.as_deref()))
         .unwrap_or(&artist)
         .to_owned();
-    let artwork = artwork_url(item, 1000).or_else(|| {
-        context
-            .and_then(|context| context.artwork_url.as_deref())
-            .map(ToOwned::to_owned)
-    });
-    let content_advisory = string(item, "contentRating").map(ToOwned::to_owned);
-    let artist_id = item
-        .pointer("/artists/0/id")
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned)
-        .or_else(|| string(item, "artistId").map(ToOwned::to_owned))
-        .or_else(|| context.and_then(|context| context.artist_id.clone()));
-    let album_id = item
-        .pointer("/albumResource/id")
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned)
-        .or_else(|| string(item, "albumId").map(ToOwned::to_owned))
-        .or_else(|| context.and_then(|context| context.album_id.clone()));
-    let genre = item
-        .get("genres")
-        .and_then(Value::as_array)
-        .and_then(|genres| genres.first())
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned);
-    let duration_secs = integer(item, "durationMs")
+    let artwork = artwork_url(attrs, 1000)
+        .or_else(|| rel_album_attrs.and_then(|a| artwork_url(a, 1000)))
+        .or_else(|| context.and_then(|ctx| ctx.artwork_url.clone()));
+    let content_advisory = string(attrs, "contentRating").map(ToOwned::to_owned);
+    let artist_id = rel_artist_id
+        .or_else(|| string(attrs, "artistId").map(ToOwned::to_owned))
+        .or_else(|| context.and_then(|ctx| ctx.artist_id.clone()));
+    let album_id = rel_album_id
+        .or_else(|| string(attrs, "albumId").map(ToOwned::to_owned))
+        .or_else(|| context.and_then(|ctx| ctx.album_id.clone()));
+
+    let duration_secs = integer(attrs, "durationInMillis")
+        .or_else(|| integer(attrs, "durationMs"))
         .map(|duration| (duration as f64 / 1000.0).round() as i64)
         .unwrap_or(0);
-    let release_date = string(item, "releaseDate")
+    let release_date = string(attrs, "releaseDate")
         .unwrap_or_default()
         .chars()
         .take(10)
         .collect();
 
+    let is_streamable = attrs
+        .get("isStreamable")
+        .and_then(Value::as_bool)
+        .or_else(|| {
+            attrs.get("name").map(|_| {
+                attrs
+                    .get("playParams")
+                    .is_some_and(|params| !params.is_null())
+            })
+        });
+
     TrackMeta {
         id,
-        title: string(item, "title")
-            .or_else(|| string(item, "name"))
+        title: string(attrs, "name")
+            .or_else(|| string(attrs, "title"))
             .unwrap_or_default()
             .to_owned(),
         artist,
         album,
         album_artist,
-        genre,
+        genre: first_genre(attrs),
         release_date,
-        composer: string(item, "composer").map(ToOwned::to_owned),
-        track_number: integer(item, "trackNumber").or(position),
-        track_count: integer(item, "trackCount")
-            .or_else(|| context.and_then(|context| context.track_count)),
-        disc_number: integer(item, "discNumber"),
-        disc_count: integer(item, "discCount"),
+        composer: string(attrs, "composerName")
+            .or_else(|| string(attrs, "composer"))
+            .map(ToOwned::to_owned),
+        track_number: integer(attrs, "trackNumber").or(position),
+        track_count: integer(attrs, "trackCount")
+            .or_else(|| rel_album_attrs.and_then(|a| integer(a, "trackCount")))
+            .or_else(|| context.and_then(|ctx| ctx.track_count)),
+        disc_number: integer(attrs, "discNumber"),
+        disc_count: integer(attrs, "discCount"),
         duration_secs,
         explicit: content_advisory
             .as_deref()
@@ -828,11 +913,23 @@ fn map_track(item: &Value, context: Option<&TrackContext>, position: Option<i64>
         artwork_url: artwork.unwrap_or_default(),
         album_id,
         artist_id,
-        isrc: string(item, "isrc").map(ToOwned::to_owned),
-        record_label: string(item, "recordLabel").map(ToOwned::to_owned),
-        copyright: string(item, "copyright").map(ToOwned::to_owned),
-        upc: string(item, "upc").map(ToOwned::to_owned),
-        is_streamable: item.get("isStreamable").and_then(Value::as_bool),
+        isrc: string(attrs, "isrc").map(ToOwned::to_owned),
+        record_label: rel_album_attrs
+            .and_then(|a| string(a, "recordLabel"))
+            .or_else(|| string(attrs, "recordLabel"))
+            .or_else(|| context.and_then(|ctx| ctx.record_label.as_deref()))
+            .map(ToOwned::to_owned),
+        copyright: rel_album_attrs
+            .and_then(|a| string(a, "copyright"))
+            .or_else(|| string(attrs, "copyright"))
+            .or_else(|| context.and_then(|ctx| ctx.copyright.as_deref()))
+            .map(ToOwned::to_owned),
+        upc: rel_album_attrs
+            .and_then(|a| string(a, "upc"))
+            .or_else(|| string(attrs, "upc"))
+            .or_else(|| context.and_then(|ctx| ctx.upc.as_deref()))
+            .map(ToOwned::to_owned),
+        is_streamable,
     }
 }
 
@@ -841,29 +938,26 @@ fn map_album(
     album_id: &str,
     tracks: &[TrackMeta],
     track_count: Option<i64>,
+    included: &HashMap<(String, String), Value>,
 ) -> TrackMeta {
-    let name = string(album, "name").unwrap_or_default().to_owned();
-    let artist = string(album, "artistName")
+    let attrs = resource_attrs(album);
+    let name = string(attrs, "name").unwrap_or_default().to_owned();
+    let artist = string(attrs, "artistName")
         .unwrap_or_else(|| {
             tracks
                 .first()
                 .map_or("Unknown Artist", |track| &track.artist)
         })
         .to_owned();
-    let rating = string(album, "contentRating").map(ToOwned::to_owned);
+    let rating = string(attrs, "contentRating").map(ToOwned::to_owned);
     TrackMeta {
         id: album_id.to_owned(),
         title: name.clone(),
         artist: artist.clone(),
         album: name,
         album_artist: artist,
-        genre: album
-            .get("genres")
-            .and_then(Value::as_array)
-            .and_then(|genres| genres.first())
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned),
-        release_date: string(album, "releaseDate")
+        genre: first_genre(attrs),
+        release_date: string(attrs, "releaseDate")
             .unwrap_or_default()
             .chars()
             .take(10)
@@ -878,13 +972,13 @@ fn map_album(
             .as_deref()
             .is_some_and(|value| value.eq_ignore_ascii_case("explicit")),
         content_advisory: rating,
-        artwork_url: artwork_url(album, 1000).unwrap_or_default(),
+        artwork_url: artwork_url(attrs, 1000).unwrap_or_default(),
         album_id: Some(album_id.to_owned()),
-        artist_id: album_artist_id(album),
+        artist_id: album_artist_id(album, included),
         isrc: None,
-        record_label: string(album, "recordLabel").map(ToOwned::to_owned),
-        copyright: string(album, "copyright").map(ToOwned::to_owned),
-        upc: string(album, "upc").map(ToOwned::to_owned),
+        record_label: string(attrs, "recordLabel").map(ToOwned::to_owned),
+        copyright: string(attrs, "copyright").map(ToOwned::to_owned),
+        upc: string(attrs, "upc").map(ToOwned::to_owned),
         is_streamable: None,
     }
 }

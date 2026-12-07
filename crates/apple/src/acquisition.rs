@@ -553,16 +553,10 @@ impl engine::orchestrator::deps::ProviderPresentation for ApplePresentation {
 
 impl AppleProduction {
     pub fn new(config: AppleProductionConfig) -> Self {
-        Self::with_api_endpoint(config, engine::settings::LyricspornApiEndpoint::default())
-    }
-
-    pub fn with_api_endpoint(
-        config: AppleProductionConfig,
-        api_endpoint: engine::settings::LyricspornApiEndpoint,
-    ) -> Self {
-        let catalog = crate::catalog::Catalog::with_endpoint(
+        let auth = crate::catalog::auth::AppleMusicAuth::new();
+        let catalog = crate::catalog::Catalog::with_auth(
             crate::catalog::ReqwestTransport::new(),
-            api_endpoint.clone(),
+            auth.clone(),
         );
         let mirror_policy =
             MirrorPolicyManager::new(ReqwestMirrorHttp::new(), config.mirror_override);
@@ -578,10 +572,7 @@ impl AppleProduction {
         );
         let ripper_deps = AppleRipperDeps::new(catalog, acquisition);
         Self {
-            playlist: crate::playlist::PlaylistClient::with_endpoint(
-                ReqwestPlaylistHttp::new(),
-                api_endpoint,
-            ),
+            playlist: crate::playlist::PlaylistClient::with_auth(ReqwestPlaylistHttp::new(), auth),
             ripper_deps,
             mirror_policy,
         }

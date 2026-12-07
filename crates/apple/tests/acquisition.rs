@@ -689,6 +689,7 @@ async fn corrupt_primary_body_marks_mirror_and_retries_with_wrapper() {
         default_output_dir: output_dir.path().to_owned(),
         max_retries: 1,
         base_delay_ms: 0,
+        lyrics_enabled: false,
         ..RipperConfig::default()
     });
 
@@ -722,6 +723,7 @@ async fn wrapper_corruption_does_not_fallback_or_poison_mirror() {
         default_output_dir: output_dir.path().to_owned(),
         max_retries: 1,
         base_delay_ms: 0,
+        lyrics_enabled: false,
         ..RipperConfig::default()
     });
 

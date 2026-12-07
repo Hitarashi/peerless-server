@@ -41,7 +41,6 @@ pub enum SettingPage {
     Mode,
     Apple,
     Scopes,
-    Lyricsporn,
     Storefront,
 }
 
@@ -53,7 +52,6 @@ pub enum SettingsAction {
     Toggle(SettingFeature),
     View(SettingPage),
     SetMode(peerless_core::RippingMode),
-    ClearLyricsporn,
     SetStorefront(String),
 }
 
@@ -249,14 +247,12 @@ fn decode_settings(parts: Vec<&str>) -> Result<SettingsAction, DecodeError> {
         ["view", "mode"] => Ok(SettingsAction::View(SettingPage::Mode)),
         ["view", "apple"] => Ok(SettingsAction::View(SettingPage::Apple)),
         ["view", "scopes"] => Ok(SettingsAction::View(SettingPage::Scopes)),
-        ["view", "lyricsporn"] => Ok(SettingsAction::View(SettingPage::Lyricsporn)),
         ["view", "storefront"] => Ok(SettingsAction::View(SettingPage::Storefront)),
         ["set_mode", "live"] => Ok(SettingsAction::SetMode(peerless_core::RippingMode::Live)),
         ["set_mode", "cache_only"] => Ok(SettingsAction::SetMode(
             peerless_core::RippingMode::CacheOnly,
         )),
         ["set_mode", "paused"] => Ok(SettingsAction::SetMode(peerless_core::RippingMode::Paused)),
-        ["clear", "lyricsporn"] => Ok(SettingsAction::ClearLyricsporn),
         ["sf", code] if code.len() == 2 && code.chars().all(|c| c.is_ascii_alphabetic()) => {
             Ok(SettingsAction::SetStorefront((*code).to_ascii_lowercase()))
         }
@@ -346,12 +342,10 @@ fn encode_settings(action: &SettingsAction) -> String {
                 SettingPage::Mode => "mode",
                 SettingPage::Apple => "apple",
                 SettingPage::Scopes => "scopes",
-                SettingPage::Lyricsporn => "lyricsporn",
                 SettingPage::Storefront => "storefront",
             }
         ),
         SettingsAction::SetMode(mode) => format!("settings:set_mode:{}", mode.as_str()),
-        SettingsAction::ClearLyricsporn => "settings:clear:lyricsporn".to_owned(),
         SettingsAction::SetStorefront(sf) => format!("settings:sf:{}", sf.to_ascii_lowercase()),
     }
 }
@@ -409,12 +403,10 @@ mod tests {
             TelegramAction::Settings(SettingsAction::View(SettingPage::Catalog)),
             TelegramAction::Settings(SettingsAction::View(SettingPage::Mode)),
             TelegramAction::Settings(SettingsAction::View(SettingPage::Scopes)),
-            TelegramAction::Settings(SettingsAction::View(SettingPage::Lyricsporn)),
             TelegramAction::Settings(SettingsAction::View(SettingPage::Storefront)),
             TelegramAction::Settings(SettingsAction::SetMode(
                 peerless_core::RippingMode::CacheOnly,
             )),
-            TelegramAction::Settings(SettingsAction::ClearLyricsporn),
             TelegramAction::Settings(SettingsAction::SetStorefront("us".into())),
             TelegramAction::Report(ReportAction::Dismiss {
                 report_id: "7".into(),

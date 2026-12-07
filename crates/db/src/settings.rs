@@ -2,9 +2,7 @@ use std::sync::RwLock;
 
 use diesel::prelude::*;
 use diesel_async::RunQueryDsl;
-use peerless_core::{
-    BotSettings, LyricspornApiEndpoint, RippingMode, default_settings, normalize_lyricsporn_api_url,
-};
+use peerless_core::{BotSettings, RippingMode, default_settings};
 use serde_json::{Value, json};
 
 use crate::{DbError, DbPool, models::SettingsRow, schema::settings};
@@ -12,7 +10,6 @@ use crate::{DbError, DbPool, models::SettingsRow, schema::settings};
 pub struct SettingsStore {
     pool: DbPool,
     cached_settings: RwLock<BotSettings>,
-    lyricsporn_api_endpoint: LyricspornApiEndpoint,
 }
 
 impl SettingsStore {
@@ -20,7 +17,6 @@ impl SettingsStore {
         Self {
             pool,
             cached_settings: RwLock::new(default_settings()),
-            lyricsporn_api_endpoint: LyricspornApiEndpoint::default(),
         }
     }
 
@@ -30,8 +26,6 @@ impl SettingsStore {
 
     pub async fn reload(&self) -> Result<(), DbError> {
         let result = self.load().await?;
-        self.lyricsporn_api_endpoint
-            .set(result.lyricsporn_api_url.as_deref());
         *self
             .cached_settings
             .write()
@@ -54,10 +48,6 @@ impl SettingsStore {
             .read()
             .expect("settings lock poisoned")
             .clone()
-    }
-
-    pub fn lyricsporn_api_endpoint(&self) -> LyricspornApiEndpoint {
-        self.lyricsporn_api_endpoint.clone()
     }
 
     pub async fn set_setting(&self, key: &str, value: Value) -> BotSettings {
@@ -85,8 +75,6 @@ impl SettingsStore {
             .cached_settings
             .write()
             .expect("settings lock poisoned") = next.clone();
-        self.lyricsporn_api_endpoint
-            .set(next.lyricsporn_api_url.as_deref());
         next
     }
 
@@ -155,10 +143,7 @@ fn from_row(row: SettingsRow) -> BotSettings {
         tracing::warn!(%error, "failed to decode stored settings; using defaults");
         default_settings()
     });
-    settings.lyricsporn_api_url = settings
-        .lyricsporn_api_url
-        .as_deref()
-        .and_then(normalize_lyricsporn_api_url);
+    settings.extra.remove("lyricsporn_api_url");
     settings
 }
 
@@ -171,9 +156,6 @@ fn canonical_key(key: &str) -> Option<&'static str> {
         "artist_rip_enabled" | "artistRipEnabled" => Some("artist_rip_enabled"),
         "txt_rip_enabled" | "txtRipEnabled" => Some("txt_rip_enabled"),
         "multi_link_rip_enabled" | "multiLinkRipEnabled" => Some("multi_link_rip_enabled"),
-        "lyricsporn_api_url" | "lyricspornApiUrl" | "lyricsporn_url" | "lyricspornUrl" => {
-            Some("lyricsporn_api_url")
-        }
         "default_storefront" | "defaultStorefront" | "storefront" => Some("default_storefront"),
         _ => None,
     }
@@ -210,17 +192,6 @@ fn apply_value(settings: &mut BotSettings, key: &str, value: &Value) -> bool {
             .as_bool()
             .map(|v| settings.multi_link_rip_enabled = v)
             .is_some(),
-        "lyricsporn_api_url" => {
-            if value.is_null() {
-                settings.lyricsporn_api_url = None;
-                true
-            } else if let Some(url) = value.as_str().and_then(normalize_lyricsporn_api_url) {
-                settings.lyricsporn_api_url = Some(url);
-                true
-            } else {
-                false
-            }
-        }
         "default_storefront" => {
             if let Some(s) = value.as_str() {
                 let trimmed = s.trim().to_ascii_lowercase();

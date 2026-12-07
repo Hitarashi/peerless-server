@@ -179,6 +179,7 @@ fn config(dir: &Path, retries: u32, base_ms: u64) -> RipperConfig {
         default_output_dir: dir.to_owned(),
         max_retries: retries,
         base_delay_ms: base_ms,
+        lyrics_enabled: false,
         ..RipperConfig::default()
     }
 }

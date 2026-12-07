@@ -15,10 +15,10 @@ pub enum TransportError {
 }
 
 pub trait Transport: Send + Sync {
-    fn get(
+    fn get_with_headers(
         &self,
         url: &str,
-        user_agent: &str,
+        headers: &[(&str, &str)],
         timeout: Duration,
     ) -> impl Future<Output = Result<String, TransportError>> + Send;
 }
@@ -37,18 +37,18 @@ impl ReqwestTransport {
 }
 
 impl Transport for ReqwestTransport {
-    async fn get(
+    async fn get_with_headers(
         &self,
         url: &str,
-        user_agent: &str,
+        headers: &[(&str, &str)],
         timeout: Duration,
     ) -> Result<String, TransportError> {
         let start = Instant::now();
-        let resp = self
-            .client
-            .get(url)
-            .header("User-Agent", user_agent)
-            .timeout(timeout)
+        let mut request = self.client.get(url).timeout(timeout);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let resp = request
             .send()
             .await
             .map_err(|source| TransportError::Fetch {

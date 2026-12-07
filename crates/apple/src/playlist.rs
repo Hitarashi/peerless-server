@@ -7,21 +7,28 @@ use std::{
 use music::{PlaylistData, PlaylistTrack, url::urlencode};
 use serde_json::Value;
 
-const LYRICSPORN_USER_AGENT: &str = "peerless-server";
+use crate::catalog::auth::{
+    AppleMusicAuth, TOKEN_SCRAPE_TIMEOUT, TokenScrapeError, apple_api_headers, apple_scrape_headers,
+};
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+const AMP_API_BASE: &str = "https://amp-api.music.apple.com";
+const SONGS_BATCH_LIMIT: usize = 300;
+
+#[derive(Debug, thiserror::Error)]
 pub enum PlaylistError {
-    #[error("Lyricsporn playlist lookup timed out after {elapsed_ms}ms: {message}")]
+    #[error("Apple Music playlist lookup timed out after {elapsed_ms}ms: {message}")]
     TimedOut { elapsed_ms: u64, message: String },
     #[error("Playlist {playlist_id} not found on storefront '{storefront}'")]
     NotFound {
         playlist_id: String,
         storefront: String,
     },
-    #[error("Lyricsporn API returned HTTP {status}")]
+    #[error("Apple Music API returned HTTP {status}")]
     Http { status: u16 },
     #[error("No playlist found matching ID {playlist_id}")]
     NoData { playlist_id: String },
+    #[error("Apple Music developer token error: {0}")]
+    Token(#[from] TokenScrapeError),
     #[error("{0}")]
     Other(String),
 }
@@ -87,22 +94,16 @@ impl PlaylistHttp for ReqwestPlaylistHttp {
 #[derive(Debug)]
 pub struct PlaylistClient<H: PlaylistHttp> {
     http: H,
-    api_endpoint: engine::settings::LyricspornApiEndpoint,
+    auth: AppleMusicAuth,
 }
 
 impl<H: PlaylistHttp> PlaylistClient<H> {
     pub fn new(http: H) -> Self {
-        Self::with_endpoint(http, engine::settings::LyricspornApiEndpoint::default())
+        Self::with_auth(http, AppleMusicAuth::new())
     }
 
-    pub fn with_endpoint(http: H, api_endpoint: engine::settings::LyricspornApiEndpoint) -> Self {
-        Self { http, api_endpoint }
-    }
-
-    fn configured_api_url(&self) -> Result<String, PlaylistError> {
-        self.api_endpoint
-            .get()
-            .ok_or_else(|| PlaylistError::Other("Catalog API URL is not configured".to_owned()))
+    pub fn with_auth(http: H, auth: AppleMusicAuth) -> Self {
+        Self { http, auth }
     }
 
     pub async fn fetch_playlist_tracks(
@@ -116,7 +117,7 @@ impl<H: PlaylistHttp> PlaylistClient<H> {
             Err(error) if storefront != "us" => {
                 tracing::debug!(
                     playlist_id,
-                    "Retrying Lyricsporn playlist lookup on US storefront"
+                    "Retrying Apple Music playlist lookup on US storefront"
                 );
                 self.fetch_playlist_internal(playlist_id, "us")
                     .await
@@ -131,63 +132,60 @@ impl<H: PlaylistHttp> PlaylistClient<H> {
         playlist_id: &str,
         storefront: &str,
     ) -> Result<PlaylistData, PlaylistError> {
-        let api_url = self.configured_api_url()?;
         let detail_url = format!(
-            "{api_url}/playlists/{}?storefront={}&artworkSize=1000",
+            "{AMP_API_BASE}/v1/catalog/{}/playlists/{}?include=tracks",
+            urlencode(storefront),
             urlencode(playlist_id),
-            urlencode(storefront)
         );
-        let start = Instant::now();
-        let body = self
-            .get(
+        let response = self
+            .get_json(
                 &detail_url,
                 Duration::from_secs(20),
-                start,
                 playlist_id,
                 storefront,
             )
             .await?;
-        let response: Value =
-            serde_json::from_str(&body).map_err(|error| PlaylistError::Other(error.to_string()))?;
-        let playlist = response.get("data").ok_or_else(|| PlaylistError::NoData {
+        let playlist = first_data_resource(&response).ok_or_else(|| PlaylistError::NoData {
             playlist_id: playlist_id.to_owned(),
         })?;
-        let title = playlist
+        let attrs = playlist.get("attributes").unwrap_or(playlist);
+        let title = attrs
             .get("name")
             .and_then(Value::as_str)
             .filter(|name| !name.is_empty())
             .unwrap_or("Untitled Playlist")
             .to_owned();
-        let curator_name = playlist
+        let curator_name = attrs
             .get("curatorName")
             .and_then(Value::as_str)
             .map(ToOwned::to_owned);
-        let description = playlist
+        let description = attrs
             .pointer("/description/standard")
+            .or_else(|| attrs.pointer("/description/short"))
+            .or_else(|| attrs.get("description"))
             .and_then(Value::as_str)
             .map(ToOwned::to_owned);
 
-        let initial_url = format!(
-            "{api_url}/playlists/{}/collections/tracks?storefront={}&limit=100&offset=0&artworkSize=1000",
-            urlencode(playlist_id),
-            urlencode(storefront)
-        );
-        let mut page_url = initial_url.clone();
         let mut tracks = Vec::new();
-        let first_page = self
-            .get_json(&page_url, Duration::from_secs(15), playlist_id, storefront)
-            .await?;
-        append_page_tracks(&first_page, &mut tracks);
-        let mut next = first_page
-            .pointer("/page/next")
+        if let Some(items) = playlist
+            .pointer("/relationships/tracks/data")
+            .and_then(Value::as_array)
+        {
+            tracks.extend(items.iter().filter_map(map_track));
+        }
+
+        let mut page_url = detail_url;
+        let mut next = playlist
+            .pointer("/relationships/tracks/next")
             .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned);
 
         for _ in 0..101 {
-            let Some(next_url) = next.take() else {
+            let Some(next_path) = next.take() else {
                 break;
             };
-            let next_url = next_url_from(&page_url, &next_url, &api_url);
+            let next_url = next_url_from(&page_url, &next_path);
             let page = match self
                 .get_json(&next_url, Duration::from_secs(15), playlist_id, storefront)
                 .await
@@ -201,8 +199,9 @@ impl<H: PlaylistHttp> PlaylistClient<H> {
             append_page_tracks(&page, &mut tracks);
             page_url = next_url;
             next = page
-                .pointer("/page/next")
+                .get("next")
                 .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
                 .map(ToOwned::to_owned);
         }
 
@@ -211,7 +210,7 @@ impl<H: PlaylistHttp> PlaylistClient<H> {
             curator = curator_name.as_deref().unwrap_or_default(),
             track_count = tracks.len(),
             title = %title,
-            "Lyricsporn playlist resolved"
+            "Apple Music playlist resolved"
         );
         Ok(PlaylistData {
             id: playlist_id.to_owned(),
@@ -224,17 +223,76 @@ impl<H: PlaylistHttp> PlaylistClient<H> {
 
     pub async fn fetch_songs_isrc(
         &self,
-        song_ids: &[&str],
+        song_ids: &[String],
         storefront: &str,
     ) -> Result<HashMap<String, String>, PlaylistError> {
         let storefront = normalize_storefront(storefront);
-        let mut isrcs = HashMap::new();
-        for song_id in song_ids {
-            if let Some(isrc) = self.fetch_song_isrc(song_id, &storefront).await? {
-                isrcs.insert((*song_id).to_owned(), isrc);
+        let mut out = HashMap::new();
+        let cleaned: Vec<String> = song_ids
+            .iter()
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty())
+            .collect();
+        if cleaned.is_empty() {
+            return Ok(out);
+        }
+
+        for chunk in cleaned.chunks(SONGS_BATCH_LIMIT) {
+            self.fetch_songs_isrc_chunk(chunk, &storefront, &mut out)
+                .await?;
+        }
+        if out.len() < cleaned.len() && storefront != "us" {
+            let missing: Vec<String> = cleaned
+                .into_iter()
+                .filter(|id| !out.contains_key(id))
+                .collect();
+            for chunk in missing.chunks(SONGS_BATCH_LIMIT) {
+                let _ = self.fetch_songs_isrc_chunk(chunk, "us", &mut out).await;
             }
         }
-        Ok(isrcs)
+        Ok(out)
+    }
+
+    async fn fetch_songs_isrc_chunk(
+        &self,
+        ids: &[String],
+        storefront: &str,
+        out: &mut HashMap<String, String>,
+    ) -> Result<(), PlaylistError> {
+        let url = format!(
+            "{AMP_API_BASE}/v1/catalog/{}?ids[songs]={}",
+            urlencode(storefront),
+            urlencode(&ids.join(",")),
+        );
+        let response = match self
+            .get_json(&url, Duration::from_secs(20), "batch-isrc", storefront)
+            .await
+        {
+            Ok(val) => val,
+            Err(PlaylistError::NotFound { .. }) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        if let Some(items) = response.get("data").and_then(Value::as_array) {
+            for item in items {
+                let Some(id) = item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                if let Some(isrc) = item
+                    .get("attributes")
+                    .unwrap_or(item)
+                    .get("isrc")
+                    .and_then(Value::as_str)
+                    .filter(|isrc| !isrc.is_empty())
+                {
+                    out.insert(id.to_owned(), isrc.to_owned());
+                }
+            }
+        }
+        Ok(())
     }
 
     pub async fn fetch_song_isrc(
@@ -243,20 +301,21 @@ impl<H: PlaylistHttp> PlaylistClient<H> {
         storefront: &str,
     ) -> Result<Option<String>, PlaylistError> {
         let storefront = normalize_storefront(storefront);
-        let api_url = self.configured_api_url()?;
         let url = format!(
-            "{api_url}/tracks/{}?storefront={}",
+            "{AMP_API_BASE}/v1/catalog/{}/songs/{}",
+            urlencode(&storefront),
             urlencode(song_id),
-            urlencode(&storefront)
         );
-        let start = Instant::now();
-        let body = self
-            .get(&url, Duration::from_secs(20), start, song_id, &storefront)
+        let response = self
+            .get_json(&url, Duration::from_secs(20), song_id, &storefront)
             .await?;
-        let response: Value =
-            serde_json::from_str(&body).map_err(|error| PlaylistError::Other(error.to_string()))?;
-        Ok(response
-            .pointer("/track/isrc")
+        let Some(track) = first_data_resource(&response) else {
+            return Ok(None);
+        };
+        Ok(track
+            .get("attributes")
+            .unwrap_or(track)
+            .get("isrc")
             .and_then(Value::as_str)
             .filter(|isrc| !isrc.is_empty())
             .map(ToOwned::to_owned))
@@ -268,20 +327,24 @@ impl<H: PlaylistHttp> PlaylistClient<H> {
         storefront: &str,
     ) -> Result<Option<PlaylistTrack>, PlaylistError> {
         let storefront = normalize_storefront(storefront);
-        let api_url = self.configured_api_url()?;
         let url = format!(
-            "{api_url}/tracks/{}?storefront={}",
+            "{AMP_API_BASE}/v1/catalog/{}/songs/{}",
+            urlencode(&storefront),
             urlencode(song_id),
-            urlencode(&storefront)
         );
-        let start = Instant::now();
-        let body = self
-            .get(&url, Duration::from_secs(20), start, song_id, &storefront)
-            .await?;
-        let response: Value =
-            serde_json::from_str(&body).map_err(|error| PlaylistError::Other(error.to_string()))?;
-        let track = response.get("track").or_else(|| response.get("data"));
-        Ok(track.and_then(map_track))
+        let response = match self
+            .get_json(&url, Duration::from_secs(20), song_id, &storefront)
+            .await
+        {
+            Ok(val) => val,
+            Err(PlaylistError::NotFound { .. }) if storefront != "us" => {
+                let us_url = format!("{AMP_API_BASE}/v1/catalog/us/songs/{}", urlencode(song_id),);
+                self.get_json(&us_url, Duration::from_secs(20), song_id, "us")
+                    .await?
+            }
+            Err(error) => return Err(error),
+        };
+        Ok(first_data_resource(&response).and_then(map_track))
     }
 
     pub async fn search_catalog(
@@ -291,26 +354,34 @@ impl<H: PlaylistHttp> PlaylistClient<H> {
         storefront: &str,
     ) -> Result<Vec<PlaylistTrack>, PlaylistError> {
         let storefront = normalize_storefront(storefront);
-        let api_url = self.configured_api_url()?;
         let limit = limit.clamp(1, 25);
         let url = format!(
-            "{api_url}/catalog/search?term={}&storefront={}&types=songs&limit={limit}&artworkSize=1000",
+            "{AMP_API_BASE}/v1/catalog/{}/search?term={}&types=songs&limit={limit}",
+            urlencode(&storefront),
             urlencode(term),
-            urlencode(&storefront)
         );
-        let start = Instant::now();
-        let body = self
-            .get(&url, Duration::from_secs(15), start, term, &storefront)
+        let response = self
+            .get_json(&url, Duration::from_secs(15), term, &storefront)
             .await?;
-        let response: Value =
-            serde_json::from_str(&body).map_err(|error| PlaylistError::Other(error.to_string()))?;
         let items = response
-            .pointer("/results/songs/items")
+            .pointer("/results/songs/data")
             .and_then(Value::as_array);
         let Some(items) = items else {
             return Ok(Vec::new());
         };
         Ok(items.iter().filter_map(map_track).collect())
+    }
+
+    async fn fetch_scrape_text(&self, url: String) -> Result<String, PlaylistError> {
+        let started_at = Instant::now();
+        let headers: Vec<Header> = apple_scrape_headers()
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect();
+        self.http
+            .get(&url, &headers, TOKEN_SCRAPE_TIMEOUT)
+            .await
+            .map_err(|error| map_http_error(error, started_at, "token-scrape", "us"))
     }
 
     async fn get(
@@ -321,11 +392,35 @@ impl<H: PlaylistHttp> PlaylistClient<H> {
         resource_id: &str,
         storefront: &str,
     ) -> Result<String, PlaylistError> {
-        let headers = [("User-Agent".to_owned(), LYRICSPORN_USER_AGENT.to_owned())];
-        self.http
-            .get(url, &headers, timeout)
-            .await
-            .map_err(|error| map_http_error(error, started_at, resource_id, storefront))
+        let mut token = self
+            .auth
+            .token(|scrape_url| self.fetch_scrape_text(scrape_url))
+            .await?;
+        let headers: Vec<Header> = apple_api_headers(&token)
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect();
+        match self.http.get(url, &headers, timeout).await {
+            Err(PlaylistHttpError::Status(401 | 403)) => {
+                token = self
+                    .auth
+                    .refresh_after_unauthorized(&token, |scrape_url| {
+                        self.fetch_scrape_text(scrape_url)
+                    })
+                    .await?;
+                let retry_headers: Vec<Header> = apple_api_headers(&token)
+                    .into_iter()
+                    .map(|(k, v)| (k.to_owned(), v))
+                    .collect();
+                self.http
+                    .get(url, &retry_headers, timeout)
+                    .await
+                    .map_err(|error| map_http_error(error, started_at, resource_id, storefront))
+            }
+            other => {
+                other.map_err(|error| map_http_error(error, started_at, resource_id, storefront))
+            }
+        }
     }
 
     async fn get_json(
@@ -371,8 +466,16 @@ fn map_http_error(
     }
 }
 
+fn first_data_resource(response: &Value) -> Option<&Value> {
+    match response.get("data") {
+        Some(Value::Array(items)) => items.first(),
+        Some(obj @ Value::Object(_)) => Some(obj),
+        _ => None,
+    }
+}
+
 fn append_page_tracks(page: &Value, tracks: &mut Vec<PlaylistTrack>) {
-    if let Some(items) = page.get("items").and_then(Value::as_array) {
+    if let Some(items) = page.get("data").and_then(Value::as_array) {
         tracks.extend(items.iter().filter_map(map_track));
     }
 }
@@ -382,23 +485,30 @@ fn map_track(item: &Value) -> Option<PlaylistTrack> {
     if id.is_empty() {
         return None;
     }
-    let title = item
+    let attrs = item.get("attributes").unwrap_or(item);
+    let title = attrs
         .get("name")
         .and_then(Value::as_str)
         .filter(|name| !name.is_empty())
         .unwrap_or("Untitled Track")
         .to_owned();
-    let artist = item
+    let artist = attrs
         .get("artistName")
         .and_then(Value::as_str)
         .filter(|name| !name.is_empty())
         .unwrap_or("Unknown Artist")
         .to_owned();
-    let duration = item.get("durationMs").and_then(Value::as_u64).or_else(|| {
-        item.get("durationMs")
-            .and_then(Value::as_f64)
-            .map(|duration| duration.max(0.0) as u64)
-    });
+    let duration = attrs
+        .get("durationInMillis")
+        .or_else(|| attrs.get("durationMs"))
+        .and_then(Value::as_u64)
+        .or_else(|| {
+            attrs
+                .get("durationInMillis")
+                .or_else(|| attrs.get("durationMs"))
+                .and_then(Value::as_f64)
+                .map(|duration| duration.max(0.0) as u64)
+        });
     Some(PlaylistTrack {
         id,
         title,
@@ -407,19 +517,19 @@ fn map_track(item: &Value) -> Option<PlaylistTrack> {
     })
 }
 
-fn next_url_from(current_url: &str, next: &str, api_url: &str) -> String {
+fn next_url_from(current_url: &str, next: &str) -> String {
     if next.starts_with("http://") || next.starts_with("https://") {
         next.to_owned()
     } else if next.starts_with('/') {
         reqwest::Url::parse(current_url)
             .map(|url| format!("{}{next}", url.origin().ascii_serialization()))
-            .unwrap_or_else(|_| format!("{api_url}{next}"))
+            .unwrap_or_else(|_| format!("{AMP_API_BASE}{next}"))
     } else if next.starts_with('?') {
         format!(
             "{}{next}",
             current_url.split('?').next().unwrap_or(current_url)
         )
     } else {
-        format!("{api_url}/{next}")
+        format!("{AMP_API_BASE}/{next}")
     }
 }

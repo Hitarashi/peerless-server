@@ -167,7 +167,7 @@ pub struct RipperConfig {
     pub default_output_dir: PathBuf,
     pub max_retries: u32,
     pub base_delay_ms: u64,
-    pub lyricsporn_api_endpoint: crate::settings::LyricspornApiEndpoint,
+    pub lyrics_enabled: bool,
     pub lyrics_client: reqwest::Client,
     pub lyrics_timeout: Duration,
     pub artwork_client: reqwest::Client,
@@ -181,10 +181,7 @@ impl fmt::Debug for RipperConfig {
             .field("default_output_dir", &self.default_output_dir)
             .field("max_retries", &self.max_retries)
             .field("base_delay_ms", &self.base_delay_ms)
-            .field(
-                "lyricsporn_api_endpoint",
-                &self.lyricsporn_api_endpoint.get(),
-            )
+            .field("lyrics_enabled", &self.lyrics_enabled)
             .field("lyrics_timeout", &self.lyrics_timeout)
             .field("artwork_timeout", &self.artwork_timeout)
             .finish_non_exhaustive()
@@ -200,9 +197,9 @@ impl Default for RipperConfig {
                 .join("downloads"),
             max_retries: 3,
             base_delay_ms: 2000,
-            lyricsporn_api_endpoint: crate::settings::LyricspornApiEndpoint::default(),
+            lyrics_enabled: true,
             lyrics_client: reqwest::Client::new(),
-            lyrics_timeout: Duration::from_secs(5),
+            lyrics_timeout: Duration::from_secs(12),
             artwork_client: reqwest::Client::new(),
             artwork_timeout: Duration::from_secs(15),
         }
@@ -230,97 +227,19 @@ pub trait RipStage: Send + Sync {
 async fn fetch_lyrics(
     client: reqwest::Client,
     timeout: Duration,
-    api_endpoint: crate::settings::LyricspornApiEndpoint,
-    track_id: &str,
+    meta: &TrackMeta,
 ) -> Option<String> {
-    if track_id.is_empty()
-        || track_id.len() > 20
-        || !track_id.bytes().all(|byte| byte.is_ascii_digit())
-    {
+    if meta.title.trim().is_empty() || meta.artist.trim().is_empty() {
         return None;
     }
-
-    let api_url = api_endpoint.get()?;
-    let url = format!("{api_url}/tracks/{track_id}?include=lyrics&formats=json%2Celrc");
-    let response = client
-        .get(url)
-        .header("User-Agent", "AlacBot/1.0")
-        .timeout(timeout)
-        .send()
-        .await
-        .ok()?;
-    if !response.status().is_success() {
-        return None;
-    }
-
-    let body = response.text().await.ok()?;
-    let response: serde_json::Value = serde_json::from_str(&body).ok()?;
-    let formats = response.pointer("/lyrics/formats")?;
-
-    if let Some(content) = formats
-        .get("elrc")
-        .filter(|result| {
-            result
-                .get("status")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|status| status == "available")
-        })
-        .and_then(|result| result.get("content"))
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|content| !content.is_empty())
-    {
-        return Some(content.to_owned());
-    }
-
-    let normalized = formats
-        .get("json")
-        .filter(|result| {
-            result
-                .get("status")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|status| status == "available")
-        })?
-        .get("content")?;
-    if normalized.get("syncLevel")?.as_str() == Some("plain") {
-        return normalized
-            .get("plainText")?
-            .as_str()
-            .map(str::trim)
-            .filter(|content| !content.is_empty())
-            .map(str::to_owned);
-    }
-
-    let lines = normalized.get("lines")?.as_array()?;
-    let rendered = lines
-        .iter()
-        .filter_map(|line| {
-            let text = line.get("text")?.as_str()?.trim();
-            if text.is_empty() {
-                return None;
-            }
-            let start_ms = line.get("startMs")?.as_f64()?;
-            if !start_ms.is_finite() || start_ms < 0.0 {
-                return None;
-            }
-            let centiseconds = start_ms.round() as u64 / 10;
-            let minutes = centiseconds / 6000;
-            let seconds = centiseconds / 100 % 60;
-            let fraction = centiseconds % 100;
-            Some(format!("[{minutes:02}:{seconds:02}.{fraction:02}]{text}"))
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    if !rendered.is_empty() {
-        return Some(rendered);
-    }
-
-    normalized
-        .get("plainText")?
-        .as_str()
-        .map(str::trim)
-        .filter(|content| !content.is_empty())
-        .map(str::to_owned)
+    let query = crate::lyrics::providers::LyricsTrackQuery {
+        title: meta.title.clone(),
+        artist: meta.artist.clone(),
+        album: (!meta.album.trim().is_empty()).then(|| meta.album.clone()),
+        duration_secs: meta.duration_secs,
+        isrc: meta.isrc.clone().filter(|s| !s.trim().is_empty()),
+    };
+    crate::lyrics::fetch_best_lyrics(client, &query, timeout).await
 }
 
 async fn fetch_artwork_with_client(
@@ -564,11 +483,15 @@ impl AlacTrackRipper {
 
             let lyrics_task = {
                 let track_id = track_id.to_owned();
+                let lyrics_enabled = self.config.lyrics_enabled;
                 let client = self.config.lyrics_client.clone();
                 let timeout = self.config.lyrics_timeout;
-                let api_endpoint = self.config.lyricsporn_api_endpoint.clone();
+                let meta = meta.clone();
                 async move {
-                    match fetch_lyrics(client, timeout, api_endpoint, &track_id).await {
+                    if !lyrics_enabled {
+                        return None;
+                    }
+                    match fetch_lyrics(client, timeout, &meta).await {
                         Some(l) => {
                             debug!(track_id, found = true, "Lyrics prefetch completed");
                             Some(l)

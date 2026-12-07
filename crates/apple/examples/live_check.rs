@@ -1,12 +1,8 @@
 use apple::catalog::{Catalog, ReqwestTransport};
-use engine::settings::LyricspornApiEndpoint;
 
 #[tokio::main]
 async fn main() {
-    let api_url =
-        std::env::var("CATALOG_API_URL").expect("set CATALOG_API_URL to the catalog API base URL");
-    let endpoint = LyricspornApiEndpoint::new(Some(&api_url));
-    let catalog = Catalog::with_endpoint(ReqwestTransport::new(), endpoint);
+    let catalog = Catalog::new(ReqwestTransport::new());
 
     let meta = catalog
         .fetch_track_meta("1440841730", "us")
@@ -20,7 +16,7 @@ async fn main() {
     println!("  release: {}", meta.release_date);
 
     let search = catalog
-        .search_catalog("the weeknd blinded lights", 3, "us")
+        .search_catalog("the weeknd blinding lights", 3, "us")
         .await
         .expect("live search");
     println!("search: {} results", search.len());
