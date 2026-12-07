@@ -22,22 +22,17 @@ COPY crates/engine/Cargo.toml crates/engine/Cargo.toml
 COPY crates/apple/Cargo.toml crates/apple/Cargo.toml
 COPY crates/db/Cargo.toml crates/db/Cargo.toml
 COPY crates/media/Cargo.toml crates/media/Cargo.toml
-COPY crates/stream/Cargo.toml crates/stream/Cargo.toml
-COPY crates/server/Cargo.toml crates/server/Cargo.toml
 COPY crates/bot/Cargo.toml crates/bot/Cargo.toml
 RUN --mount=type=cache,id=peerless-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=peerless-cargo-git,target=/usr/local/cargo/git \
     mkdir -p crates/music/src crates/core/src crates/engine/src crates/apple/src \
-             crates/db/src crates/media/src crates/stream/src \
-             crates/server/src crates/bot/src \
+             crates/db/src crates/media/src crates/bot/src \
  && echo 'pub fn _stub() {}' > crates/music/src/lib.rs \
  && echo 'pub fn _stub() {}' > crates/core/src/lib.rs \
  && echo 'pub fn _stub() {}' > crates/engine/src/lib.rs \
  && echo 'pub fn _stub() {}' > crates/apple/src/lib.rs \
  && echo 'pub fn _stub() {}' > crates/db/src/lib.rs \
  && echo 'pub fn _stub() {}' > crates/media/src/lib.rs \
- && echo 'pub fn _stub() {}' > crates/stream/src/lib.rs \
- && echo 'pub fn _stub() {}' > crates/server/src/lib.rs \
  && echo 'pub fn _stub() {}' > crates/bot/src/lib.rs \
  && echo 'fn main() {}' > crates/bot/src/main.rs \
  && cargo build --release --locked -p bot --bin bot \
@@ -48,8 +43,7 @@ RUN --mount=type=cache,id=peerless-cargo-registry,target=/usr/local/cargo/regist
     --mount=type=cache,id=peerless-cargo-git,target=/usr/local/cargo/git \
     touch crates/music/src/lib.rs crates/core/src/lib.rs crates/engine/src/lib.rs \
           crates/apple/src/lib.rs crates/db/src/lib.rs \
-          crates/media/src/lib.rs crates/stream/src/lib.rs crates/server/src/lib.rs \
-          crates/bot/src/lib.rs crates/bot/src/main.rs \
+          crates/media/src/lib.rs crates/bot/src/lib.rs crates/bot/src/main.rs \
  && cargo build --release --locked -p bot --bin bot \
  && strip --strip-unneeded target/release/bot
 
