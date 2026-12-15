@@ -121,8 +121,10 @@ fn has_doctype_or_entity(raw: &str) -> bool {
 fn normalize_ttml_document(raw: &str) -> String {
     let stripped =
         raw.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}' || is_format_char(c));
-    if stripped.len() >= 5
-        && stripped[..5].eq_ignore_ascii_case("<?xml")
+    if stripped
+        .as_bytes()
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"<?xml"))
         && let Some(end) = stripped.find("?>")
     {
         return stripped[end + 2..].trim_start().to_owned();
@@ -710,12 +712,12 @@ fn strip_redundant_end_tags(input: &str) -> String {
             && is_lrc_ts_inside(&bytes[i + 1..i + 9])
             && bytes[i + 9] == b'>'
         {
-            let tag = &input[i..i + 10];
+            let tag = &bytes[i..i + 10];
             let mut j = i + 10;
             while j < bytes.len() && bytes[j].is_ascii_whitespace() {
                 j += 1;
             }
-            if j + 10 <= bytes.len() && &input[j..j + 10] == tag {
+            if j + 10 <= bytes.len() && &bytes[j..j + 10] == tag {
                 out.push_str(&input[i + 10..j]);
                 i = j;
                 continue;
@@ -836,5 +838,24 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn handles_multibyte_tamil_utf8_around_word_tags_without_panicking() {
+        let ttml = r#"<tt xmlns="http://www.w3.org/ns/ttml">
+  <body><div>
+    <p begin="00:01.000" end="00:05.000">
+      <span begin="00:01.000" end="00:02.000">வாத்தி</span>
+      <span begin="00:02.500" end="00:03.500">கபடி</span>
+    </p>
+  </div></body>
+</tt>"#;
+        let lrc = parse_to_enhanced_lrc(ttml).expect("parsed Tamil TTML");
+        assert!(lrc.contains("வாத்தி"));
+        assert!(lrc.contains("கபடி"));
+
+        // Direct boundary regression: byte j+10 lands inside 'ி' (bytes 19..22).
+        let stripped = strip_redundant_end_tags("<00:01.00>கதிர்");
+        assert_eq!(stripped, "<00:01.00>கதிர்");
     }
 }
