@@ -148,13 +148,7 @@ const LRCLIB_BASE: &str = "https://lrclib.net/";
 const KUGOU_SEARCH_BASE: &str = "https://mobileservice.kugou.com/";
 const KUGOU_LYRICS_BASE: &str = "https://lyrics.kugou.com/";
 const UNISON_BASE: &str = "https://unison.betterlyrics.org/";
-const YOULY_PLUS_MIRRORS: [&str; 5] = [
-    "https://lyricsplus.binimum.org/",
-    "https://lyricsplus.prjktla.my.id/",
-    "https://lyricsplus.prjktla.workers.dev/",
-    "https://lyricsplus.atomix.one/",
-    "https://lyricsplus-seven.vercel.app/",
-];
+const YOULY_PLUS_MIRRORS: [&str; 1] = ["https://lyricsplus.binimum.org/"];
 
 const USER_AGENT: &str = "peerless-server/1.0";
 
