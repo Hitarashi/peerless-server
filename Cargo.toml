@@ -17,7 +17,7 @@ license = "MIT"
 
 [workspace.dependencies]
 # Telegram / MTProto
-ferogram = { git = "https://github.com/sayeed205/ferogram", rev = "8fb724ee599e7cfaa87902e6793c6dfd4f616fd5", features = ["html"] }
+ferogram = { git = "https://github.com/sayeed205/ferogram", rev = "4c11d5d927cb53dfccd74ac3b0ffc768b8f884a4", features = ["html"] }
 
 # Database & TLS
 diesel = { version = "2.4.1", features = ["postgres", "chrono", "serde_json"] }

@@ -854,7 +854,7 @@ dependencies = [
 [[package]]
 name = "ferogram"
 version = "0.6.9"
-source = "git+https://github.com/sayeed205/ferogram?rev=8fb724ee599e7cfaa87902e6793c6dfd4f616fd5#8fb724ee599e7cfaa87902e6793c6dfd4f616fd5"
+source = "git+https://github.com/sayeed205/ferogram?rev=4c11d5d927cb53dfccd74ac3b0ffc768b8f884a4#4c11d5d927cb53dfccd74ac3b0ffc768b8f884a4"
 dependencies = [
     "base64",
     "chrono",
@@ -884,7 +884,7 @@ dependencies = [
 [[package]]
 name = "ferogram-connect"
 version = "0.6.9"
-source = "git+https://github.com/sayeed205/ferogram?rev=8fb724ee599e7cfaa87902e6793c6dfd4f616fd5#8fb724ee599e7cfaa87902e6793c6dfd4f616fd5"
+source = "git+https://github.com/sayeed205/ferogram?rev=4c11d5d927cb53dfccd74ac3b0ffc768b8f884a4#4c11d5d927cb53dfccd74ac3b0ffc768b8f884a4"
 dependencies = [
     "ferogram-crypto",
     "ferogram-mtproto",
@@ -898,7 +898,7 @@ dependencies = [
 [[package]]
 name = "ferogram-crypto"
 version = "0.6.9"
-source = "git+https://github.com/sayeed205/ferogram?rev=8fb724ee599e7cfaa87902e6793c6dfd4f616fd5#8fb724ee599e7cfaa87902e6793c6dfd4f616fd5"
+source = "git+https://github.com/sayeed205/ferogram?rev=4c11d5d927cb53dfccd74ac3b0ffc768b8f884a4#4c11d5d927cb53dfccd74ac3b0ffc768b8f884a4"
 dependencies = [
     "aes",
     "ctr",
@@ -915,7 +915,7 @@ dependencies = [
 [[package]]
 name = "ferogram-msgbox"
 version = "0.6.9"
-source = "git+https://github.com/sayeed205/ferogram?rev=8fb724ee599e7cfaa87902e6793c6dfd4f616fd5#8fb724ee599e7cfaa87902e6793c6dfd4f616fd5"
+source = "git+https://github.com/sayeed205/ferogram?rev=4c11d5d927cb53dfccd74ac3b0ffc768b8f884a4#4c11d5d927cb53dfccd74ac3b0ffc768b8f884a4"
 dependencies = [
     "ferogram-tl-types",
     "tracing",
@@ -924,7 +924,7 @@ dependencies = [
 [[package]]
 name = "ferogram-mtproto"
 version = "0.6.9"
-source = "git+https://github.com/sayeed205/ferogram?rev=8fb724ee599e7cfaa87902e6793c6dfd4f616fd5#8fb724ee599e7cfaa87902e6793c6dfd4f616fd5"
+source = "git+https://github.com/sayeed205/ferogram?rev=4c11d5d927cb53dfccd74ac3b0ffc768b8f884a4#4c11d5d927cb53dfccd74ac3b0ffc768b8f884a4"
 dependencies = [
     "ferogram-crypto",
     "ferogram-tl-types",
@@ -936,7 +936,7 @@ dependencies = [
 [[package]]
 name = "ferogram-mtsender"
 version = "0.6.9"
-source = "git+https://github.com/sayeed205/ferogram?rev=8fb724ee599e7cfaa87902e6793c6dfd4f616fd5#8fb724ee599e7cfaa87902e6793c6dfd4f616fd5"
+source = "git+https://github.com/sayeed205/ferogram?rev=4c11d5d927cb53dfccd74ac3b0ffc768b8f884a4#4c11d5d927cb53dfccd74ac3b0ffc768b8f884a4"
 dependencies = [
     "ferogram-connect",
     "ferogram-crypto",
@@ -950,7 +950,7 @@ dependencies = [
 [[package]]
 name = "ferogram-parsers"
 version = "0.6.9"
-source = "git+https://github.com/sayeed205/ferogram?rev=8fb724ee599e7cfaa87902e6793c6dfd4f616fd5#8fb724ee599e7cfaa87902e6793c6dfd4f616fd5"
+source = "git+https://github.com/sayeed205/ferogram?rev=4c11d5d927cb53dfccd74ac3b0ffc768b8f884a4#4c11d5d927cb53dfccd74ac3b0ffc768b8f884a4"
 dependencies = [
     "ferogram-tl-types",
 ]
@@ -958,7 +958,7 @@ dependencies = [
 [[package]]
 name = "ferogram-session"
 version = "0.6.9"
-source = "git+https://github.com/sayeed205/ferogram?rev=8fb724ee599e7cfaa87902e6793c6dfd4f616fd5#8fb724ee599e7cfaa87902e6793c6dfd4f616fd5"
+source = "git+https://github.com/sayeed205/ferogram?rev=4c11d5d927cb53dfccd74ac3b0ffc768b8f884a4#4c11d5d927cb53dfccd74ac3b0ffc768b8f884a4"
 dependencies = [
     "base64",
     "thiserror 2.0.21",
@@ -968,7 +968,7 @@ dependencies = [
 [[package]]
 name = "ferogram-tl-gen"
 version = "0.6.9"
-source = "git+https://github.com/sayeed205/ferogram?rev=8fb724ee599e7cfaa87902e6793c6dfd4f616fd5#8fb724ee599e7cfaa87902e6793c6dfd4f616fd5"
+source = "git+https://github.com/sayeed205/ferogram?rev=4c11d5d927cb53dfccd74ac3b0ffc768b8f884a4#4c11d5d927cb53dfccd74ac3b0ffc768b8f884a4"
 dependencies = [
     "ferogram-tl-parser",
 ]
@@ -976,12 +976,12 @@ dependencies = [
 [[package]]
 name = "ferogram-tl-parser"
 version = "0.6.9"
-source = "git+https://github.com/sayeed205/ferogram?rev=8fb724ee599e7cfaa87902e6793c6dfd4f616fd5#8fb724ee599e7cfaa87902e6793c6dfd4f616fd5"
+source = "git+https://github.com/sayeed205/ferogram?rev=4c11d5d927cb53dfccd74ac3b0ffc768b8f884a4#4c11d5d927cb53dfccd74ac3b0ffc768b8f884a4"
 
 [[package]]
 name = "ferogram-tl-types"
 version = "0.6.9"
-source = "git+https://github.com/sayeed205/ferogram?rev=8fb724ee599e7cfaa87902e6793c6dfd4f616fd5#8fb724ee599e7cfaa87902e6793c6dfd4f616fd5"
+source = "git+https://github.com/sayeed205/ferogram?rev=4c11d5d927cb53dfccd74ac3b0ffc768b8f884a4#4c11d5d927cb53dfccd74ac3b0ffc768b8f884a4"
 dependencies = [
     "ferogram-tl-gen",
     "ferogram-tl-parser",
