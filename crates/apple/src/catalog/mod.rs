@@ -25,6 +25,12 @@ const COLLECTION_PAGE_SIZE: usize = 100;
 
 pub const REGIONAL_STOREFRONTS: [&str; 7] = ["jp", "gb", "in", "ca", "de", "fr", "au"];
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogArtist {
+    pub id: String,
+    pub name: Option<String>,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum CatalogError {
     #[error("{0}")]
@@ -695,6 +701,158 @@ impl<T: Transport> Catalog<T> {
         self.set_cached(&key, CacheValue::Search(results.clone()));
         Ok(results)
     }
+
+    pub async fn discover_chart_artists(
+        &self,
+        storefront: &str,
+    ) -> Result<Vec<CatalogArtist>, CatalogError> {
+        let storefront = normalize_storefront(storefront);
+        let url = format!(
+            "{AMP_API_BASE}/v1/catalog/{}/charts?types=albums,songs&limit=50&include=artists",
+            urlencode(&storefront),
+        );
+        let response = self
+            .get_json(&url, COLLECTION_TIMEOUT, "catalog charts")
+            .await?;
+        let included = index_included(&response);
+        let mut artists = Vec::new();
+        let mut seen = HashSet::new();
+        let mut unresolved_names = Vec::new();
+        let mut seen_names = HashSet::new();
+
+        for (key, res) in &included {
+            if key.0 == "artists" && is_valid_artist_id(&key.1) && seen.insert(key.1.clone()) {
+                artists.push(CatalogArtist {
+                    id: key.1.clone(),
+                    name: string(resource_attrs(res), "name").map(ToOwned::to_owned),
+                });
+            }
+        }
+
+        for section in ["albums", "songs"] {
+            let Some(charts) = response
+                .pointer(&format!("/results/{section}"))
+                .and_then(Value::as_array)
+            else {
+                continue;
+            };
+            for chart in charts {
+                let Some(items) = chart.get("data").and_then(Value::as_array) else {
+                    continue;
+                };
+                for item in items {
+                    let attrs = resource_attrs(item);
+                    let fallback_name = string(attrs, "artistName").map(ToOwned::to_owned);
+                    let mut found_rel = false;
+                    if let Some(rel_items) = item
+                        .pointer("/relationships/artists/data")
+                        .and_then(Value::as_array)
+                    {
+                        for rel in rel_items {
+                            if let Some(id) = string(rel, "id").filter(|id| is_valid_artist_id(id))
+                            {
+                                found_rel = true;
+                                if seen.insert(id.to_owned()) {
+                                    let name = rel
+                                        .get("attributes")
+                                        .and_then(|a| string(a, "name"))
+                                        .or_else(|| {
+                                            included
+                                                .get(&("artists".to_owned(), id.to_owned()))
+                                                .and_then(|r| string(resource_attrs(r), "name"))
+                                        })
+                                        .map(ToOwned::to_owned)
+                                        .or_else(|| fallback_name.clone());
+                                    artists.push(CatalogArtist {
+                                        id: id.to_owned(),
+                                        name,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    if !found_rel
+                        && let Some(id) =
+                            string(attrs, "artistId").filter(|id| is_valid_artist_id(id))
+                    {
+                        found_rel = true;
+                        if seen.insert(id.to_owned()) {
+                            artists.push(CatalogArtist {
+                                id: id.to_owned(),
+                                name: fallback_name.clone(),
+                            });
+                        }
+                    }
+                    if !found_rel
+                        && let Some(name) = fallback_name
+                        && seen_names.insert(name.to_ascii_lowercase())
+                    {
+                        unresolved_names.push(name);
+                    }
+                }
+            }
+        }
+
+        // If the charts payload omitted artist relationships/IDs, resolve top chart artist names.
+        if artists.is_empty() {
+            for name in unresolved_names.into_iter().take(20) {
+                if let Ok(found) = self.search_artists(&name, 1, &storefront).await {
+                    for artist in found {
+                        if seen.insert(artist.id.clone()) {
+                            artists.push(artist);
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(artists)
+    }
+
+    pub async fn search_artists(
+        &self,
+        term: &str,
+        limit: usize,
+        storefront: &str,
+    ) -> Result<Vec<CatalogArtist>, CatalogError> {
+        let storefront = normalize_storefront(storefront);
+        let limit = limit.clamp(1, 25);
+        let url = format!(
+            "{AMP_API_BASE}/v1/catalog/{}/search?term={}&types=artists&limit={limit}",
+            urlencode(&storefront),
+            urlencode(term),
+        );
+        let response = match self.get_json(&url, SEARCH_TIMEOUT, "artist search").await {
+            Ok(body) => body,
+            Err(error) => {
+                warn!(term, storefront, error = %error, "Apple Music artist search failed");
+                return Ok(Vec::new());
+            }
+        };
+        let Some(items) = response
+            .pointer("/results/artists/data")
+            .and_then(Value::as_array)
+        else {
+            return Ok(Vec::new());
+        };
+        let mut seen = HashSet::new();
+        let mut artists = Vec::new();
+        for item in items {
+            if let Some(id) = string(item, "id").filter(|id| is_valid_artist_id(id))
+                && seen.insert(id.to_owned())
+            {
+                artists.push(CatalogArtist {
+                    id: id.to_owned(),
+                    name: string(resource_attrs(item), "name").map(ToOwned::to_owned),
+                });
+            }
+        }
+        Ok(artists)
+    }
+}
+
+fn is_valid_artist_id(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn map_transport_error(error: TransportError, context: &str) -> CatalogError {

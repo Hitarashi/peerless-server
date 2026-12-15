@@ -226,6 +226,7 @@ async fn main() -> Result<()> {
     });
 
     bot::event_bridge::start(Arc::clone(&state));
+    bot::scheduler::start(Arc::clone(&state));
     let mut dispatcher = Dispatcher::new();
     handlers::register(&mut dispatcher, Arc::clone(&state));
 

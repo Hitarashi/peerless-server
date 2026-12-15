@@ -59,6 +59,8 @@ pub struct BotSettings {
 
     #[serde(default = "default_storefront")]
     pub default_storefront: String,
+    #[serde(default)]
+    pub scheduler_enabled: bool,
 
     #[serde(flatten, default)]
     pub extra: HashMap<String, serde_json::Value>,
@@ -75,6 +77,7 @@ impl Default for BotSettings {
             multi_link_rip_enabled: true,
             apple_rip_enabled: true,
             default_storefront: default_storefront(),
+            scheduler_enabled: false,
             extra: HashMap::new(),
         }
     }
@@ -156,6 +159,7 @@ mod tests {
         assert!(d.multi_link_rip_enabled);
         assert!(d.apple_rip_enabled);
         assert_eq!(d.default_storefront, "in");
+        assert!(!d.scheduler_enabled);
     }
 
     #[test]

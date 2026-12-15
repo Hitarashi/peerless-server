@@ -12,7 +12,8 @@ pub use acquisition::{
     map_acquisition_outcome,
 };
 pub use catalog::{
-    Catalog, CatalogError, ReqwestTransport, SharedCatalog, Transport, TransportError,
+    Catalog, CatalogArtist, CatalogError, ReqwestTransport, SharedCatalog, Transport,
+    TransportError,
 };
 pub use mirror_http::{MirrorHttp, MirrorHttpError, ReqwestMirrorHttp};
 pub use mirror_policy::{

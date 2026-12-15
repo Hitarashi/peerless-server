@@ -750,3 +750,86 @@ async fn playlist_client_batches_isrc_and_paginates_tracks() {
     assert_eq!(isrcs.get("10").map(String::as_str), Some("US10"));
     assert_eq!(isrcs.get("11").map(String::as_str), Some("US11"));
 }
+
+#[tokio::test]
+async fn discover_chart_artists_extracts_unique_numeric_ids_and_names() {
+    let mut fake = FakeTransport::new();
+    fake.on(
+        "/v1/catalog/us/charts?types=albums,songs&limit=50&include=artists",
+        r#"{
+            "results": {
+                "albums": [{
+                    "data": [
+                        {
+                            "id": "alb1",
+                            "type": "albums",
+                            "attributes": {"artistName": "Artist One"},
+                            "relationships": {"artists": {"data": [{"id": "111", "type": "artists"}]}}
+                        },
+                        {
+                            "id": "alb2",
+                            "type": "albums",
+                            "attributes": {"artistName": "Artist Two"},
+                            "relationships": {"artists": {"data": [{"id": "222", "type": "artists", "attributes": {"name": "Artist Two"}}]}}
+                        }
+                    ]
+                }],
+                "songs": [{
+                    "data": [{
+                        "id": "song1",
+                        "type": "songs",
+                        "attributes": {"artistName": "Artist One", "artistId": "111"}
+                    }]
+                }]
+            },
+            "included": [
+                {"id": "111", "type": "artists", "attributes": {"name": "Artist One"}}
+            ]
+        }"#,
+    );
+    let catalog = configured_catalog(fake).await;
+    let artists = catalog
+        .discover_chart_artists("us")
+        .await
+        .expect("chart artists");
+    assert_eq!(artists.len(), 2);
+    assert!(
+        artists
+            .iter()
+            .any(|a| a.id == "111" && a.name.as_deref() == Some("Artist One"))
+    );
+    assert!(
+        artists
+            .iter()
+            .any(|a| a.id == "222" && a.name.as_deref() == Some("Artist Two"))
+    );
+}
+
+#[tokio::test]
+async fn search_artists_returns_unique_numeric_artist_ids() {
+    let mut fake = FakeTransport::new();
+    fake.on(
+        "/v1/catalog/in/search?term=arijit&types=artists&limit=5",
+        r#"{
+            "results": {
+                "artists": {
+                    "data": [
+                        {"id": "489660575", "type": "artists", "attributes": {"name": "Arijit Singh"}},
+                        {"id": "489660575", "type": "artists", "attributes": {"name": "Arijit Singh"}},
+                        {"id": "bad-id", "type": "artists", "attributes": {"name": "Invalid"}},
+                        {"id": "999000", "type": "artists", "attributes": {"name": "Second Artist"}}
+                    ]
+                }
+            }
+        }"#,
+    );
+    let catalog = configured_catalog(fake).await;
+    let artists = catalog
+        .search_artists("arijit", 5, "in")
+        .await
+        .expect("artist search");
+    assert_eq!(artists.len(), 2);
+    assert_eq!(artists[0].id, "489660575");
+    assert_eq!(artists[0].name.as_deref(), Some("Arijit Singh"));
+    assert_eq!(artists[1].id, "999000");
+}

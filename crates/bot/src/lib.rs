@@ -11,6 +11,7 @@ mod pending;
 pub mod presentation;
 pub mod providers;
 pub mod rip_deps;
+pub mod scheduler;
 pub mod spectrogram;
 pub mod telegram_retry;
 pub mod telegram_sink;

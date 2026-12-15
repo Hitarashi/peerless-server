@@ -231,6 +231,7 @@ dependencies = [
  "media",
  "music",
  "peerless-core",
+ "rand",
  "regex",
  "reqwest",
  "serde_json",

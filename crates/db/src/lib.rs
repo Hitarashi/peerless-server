@@ -11,6 +11,7 @@ use futures_util::FutureExt as _;
 use rustls_platform_verifier::ConfigVerifierExt as _;
 
 mod albums;
+mod artists;
 mod auth;
 mod channels;
 mod migrations;
@@ -24,13 +25,14 @@ pub mod dump;
 mod stats;
 
 pub use albums::AlbumsRepository;
+pub use artists::{ARTIST_COOLDOWN_MONTHS, ArtistsRepository, cooldown_cutoff, is_artist_eligible};
 pub use auth::{Auth, AuthedPeer, UserTarget, normalize_username, parse_user_target};
 pub use channels::{ChannelsRepository, VALID_PURPOSES, normalize_purpose};
 pub use dump::{DbDumpService, DumpStats, RestoreStats};
 pub use migrations::migrate;
 pub use models::{
-    Album, Channel, NewAlbum, NewChannel, NewPendingInvite, PendingInvite, SettingsRow,
-    TgWorkerSession, Track, User,
+    Album, Artist, Channel, NewAlbum, NewArtist, NewChannel, NewPendingInvite, PendingInvite,
+    SchedulerState, SettingsRow, TgWorkerSession, Track, User,
 };
 pub use peerless_core::{CachedTrack, SaveTrackInput};
 pub use settings::SettingsStore;

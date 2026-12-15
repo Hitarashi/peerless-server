@@ -25,6 +25,7 @@ diesel.workspace = true
 dotenvy.workspace = true
 ferogram.workspace = true
 futures-util.workspace = true
+rand.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 serde_json.workspace = true

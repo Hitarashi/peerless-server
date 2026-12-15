@@ -42,6 +42,7 @@ pub enum SettingPage {
     Apple,
     Scopes,
     Storefront,
+    Scheduler,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +64,7 @@ pub enum SettingFeature {
     Artist,
     Txt,
     MultiLink,
+    Scheduler,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -248,6 +250,7 @@ fn decode_settings(parts: Vec<&str>) -> Result<SettingsAction, DecodeError> {
         ["view", "apple"] => Ok(SettingsAction::View(SettingPage::Apple)),
         ["view", "scopes"] => Ok(SettingsAction::View(SettingPage::Scopes)),
         ["view", "storefront"] => Ok(SettingsAction::View(SettingPage::Storefront)),
+        ["view", "scheduler"] => Ok(SettingsAction::View(SettingPage::Scheduler)),
         ["set_mode", "live"] => Ok(SettingsAction::SetMode(peerless_core::RippingMode::Live)),
         ["set_mode", "cache_only"] => Ok(SettingsAction::SetMode(
             peerless_core::RippingMode::CacheOnly,
@@ -263,6 +266,7 @@ fn decode_settings(parts: Vec<&str>) -> Result<SettingsAction, DecodeError> {
         ["artist"] => Ok(SettingsAction::Toggle(SettingFeature::Artist)),
         ["txt"] => Ok(SettingsAction::Toggle(SettingFeature::Txt)),
         ["multilink"] => Ok(SettingsAction::Toggle(SettingFeature::MultiLink)),
+        ["scheduler"] => Ok(SettingsAction::Toggle(SettingFeature::Scheduler)),
         _ => Err(DecodeError::Unknown),
     }
 }
@@ -333,6 +337,7 @@ fn encode_settings(action: &SettingsAction) -> String {
                 SettingFeature::Artist => "artist",
                 SettingFeature::Txt => "txt",
                 SettingFeature::MultiLink => "multilink",
+                SettingFeature::Scheduler => "scheduler",
             }
         ),
         SettingsAction::View(page) => format!(
@@ -343,6 +348,7 @@ fn encode_settings(action: &SettingsAction) -> String {
                 SettingPage::Apple => "apple",
                 SettingPage::Scopes => "scopes",
                 SettingPage::Storefront => "storefront",
+                SettingPage::Scheduler => "scheduler",
             }
         ),
         SettingsAction::SetMode(mode) => format!("settings:set_mode:{}", mode.as_str()),
@@ -400,10 +406,12 @@ mod tests {
                 job_id: "job-1".into(),
             },
             TelegramAction::Settings(SettingsAction::Toggle(SettingFeature::Apple)),
+            TelegramAction::Settings(SettingsAction::Toggle(SettingFeature::Scheduler)),
             TelegramAction::Settings(SettingsAction::View(SettingPage::Catalog)),
             TelegramAction::Settings(SettingsAction::View(SettingPage::Mode)),
             TelegramAction::Settings(SettingsAction::View(SettingPage::Scopes)),
             TelegramAction::Settings(SettingsAction::View(SettingPage::Storefront)),
+            TelegramAction::Settings(SettingsAction::View(SettingPage::Scheduler)),
             TelegramAction::Settings(SettingsAction::SetMode(
                 peerless_core::RippingMode::CacheOnly,
             )),

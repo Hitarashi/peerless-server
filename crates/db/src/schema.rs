@@ -82,6 +82,27 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    artists (apple_id) {
+        apple_id -> Text,
+        name -> Nullable<Text>,
+        last_run_at -> Nullable<Timestamptz>,
+        created_at -> Timestamptz,
+        updated_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
+    scheduler_state (id) {
+        id -> SmallInt,
+        last_run_at -> Nullable<Timestamptz>,
+        last_status -> Varchar,
+        last_artists_count -> Integer,
+        last_albums_count -> Integer,
+        updated_at -> Timestamptz,
+    }
+}
+
 diesel::allow_tables_to_appear_in_same_query!(
     users,
     tracks,
@@ -90,4 +111,6 @@ diesel::allow_tables_to_appear_in_same_query!(
     tg_worker_sessions,
     channels,
     pending_invites,
+    artists,
+    scheduler_state,
 );

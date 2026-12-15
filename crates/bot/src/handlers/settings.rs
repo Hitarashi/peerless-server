@@ -42,7 +42,8 @@ pub fn render_catalog_text(settings: &engine::settings::BotSettings) -> String {
 <b>Engine & Operations:</b><br/>\
 • <b>Engine Mode:</b> {}<br/>\
 • <b>Apple Music Ripping:</b> {}<br/>\
-• <b>Default Storefront:</b> <code>{}</code><br/><br/>\
+• <b>Default Storefront:</b> <code>{}</code><br/>\
+• <b>Daily Artist Scheduler:</b> {}<br/><br/>\
 <b>Content Scopes (User Limits):</b><br/>\
 • <b>Album Ripping:</b> {}<br/>\
 • <b>Playlist Ripping:</b> {}<br/>\
@@ -53,6 +54,7 @@ pub fn render_catalog_text(settings: &engine::settings::BotSettings) -> String {
         mode_description(settings.ripping_mode),
         flag(settings.apple_rip_enabled),
         storefront,
+        flag(settings.scheduler_enabled),
         flag(settings.album_rip_enabled),
         flag(settings.playlist_rip_enabled),
         flag(settings.artist_rip_enabled),
@@ -91,6 +93,17 @@ fn catalog_keyboard(settings: &engine::settings::BotSettings) -> ferogram::tl::e
         .row([Button::callback(
             format!("Default Storefront: {sf} »"),
             b"settings:view:storefront",
+        )])
+        .row([Button::callback(
+            format!(
+                "Daily Scheduler: {} »",
+                if settings.scheduler_enabled {
+                    "ON"
+                } else {
+                    "OFF"
+                }
+            ),
+            b"settings:view:scheduler",
         )])
         .row([
             Button::callback("Refresh", b"settings:refresh"),
@@ -291,6 +304,34 @@ fn storefront_keyboard(current_sf: &str) -> ferogram::tl::enums::ReplyMarkup {
         .into_markup()
 }
 
+fn render_scheduler_text(settings: &engine::settings::BotSettings) -> String {
+    let status = if settings.scheduler_enabled {
+        "Enabled"
+    } else {
+        "Disabled"
+    };
+    format!(
+        "<b>Daily Artist Scheduler</b><br/><br/>\
+Current status: <b>{status}</b><br/><br/>\
+<b>About this setting:</b><br/>\
+Runs daily at <code>00:00 UTC</code> (and once on initial boot if never run). Picks random Apple Music artists, skips any dumped within the last 6 months, and queues all their albums to the music dump channel until at least 700 albums are queued.<br/><br/>\
+<b>How to configure via command:</b><br/>\
+<code>/settings scheduler &lt;on|off&gt;</code><br/><br/>\
+<blockquote><i>Use the button below to toggle this setting.</i></blockquote>",
+    )
+}
+
+fn scheduler_keyboard(enabled: bool) -> ferogram::tl::enums::ReplyMarkup {
+    let toggle_label = if enabled { "Turn OFF" } else { "Turn ON" };
+    InlineKeyboard::new()
+        .row([Button::callback(toggle_label, b"settings:scheduler")])
+        .row([
+            Button::callback("« Back to Catalog", b"settings:home"),
+            Button::callback("Close", b"settings:close"),
+        ])
+        .into_markup()
+}
+
 pub(crate) async fn render_settings_view(
     state: &BotState,
     peer: &PeerRef,
@@ -314,6 +355,10 @@ pub(crate) async fn render_settings_view(
             let sf = engine::settings::resolve_default_storefront(&settings);
             (render_storefront_text(&settings), storefront_keyboard(sf))
         }
+        SettingPage::Scheduler => (
+            render_scheduler_text(&settings),
+            scheduler_keyboard(settings.scheduler_enabled),
+        ),
     };
 
     let input = InputMessage::html(parse_dynamic_html(&text)).reply_markup(markup);
@@ -433,6 +478,16 @@ async fn subcommand_reply(state: Arc<BotState>, sub: &str, raw_value: &str) -> O
                 )
             }
         }
+        "scheduler" | "scheduler_enabled" => {
+            let val = matches!(normalized_value.as_str(), "on" | "true" | "1");
+            settings_store
+                .set_setting("scheduler_enabled", serde_json::json!(val))
+                .await;
+            Some(format!(
+                "Daily artist scheduler set to: <b>{}</b>",
+                if val { "ON" } else { "OFF" }
+            ))
+        }
         _ => None,
     }
 }
@@ -533,6 +588,11 @@ pub async fn callback(state: Arc<BotState>, query: CallbackQuery, action: Settin
                     settings_store.toggle_multi_link_rip().await,
                     "Multi-link ripping",
                     SettingPage::Scopes,
+                ),
+                SettingFeature::Scheduler => (
+                    settings_store.toggle_scheduler().await,
+                    "Daily scheduler",
+                    SettingPage::Scheduler,
                 ),
             };
             let _ = query

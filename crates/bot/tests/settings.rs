@@ -13,6 +13,7 @@ fn settings_text_renders_expected_layout() {
         "• <b>Engine Mode:</b> <b>Live ripping</b> (Cache hits and live decryption)<br/>"
     ));
     assert!(text.contains("• <b>Apple Music Ripping:</b> Enabled<br/>"));
+    assert!(text.contains("• <b>Daily Artist Scheduler:</b> Disabled<br/><br/>"));
     assert!(text.contains("• <b>Album Ripping:</b> Enabled<br/>"));
     assert!(text.ends_with(
         "<blockquote><i>Select a setting below to view details, learn how to configure it, or change values.</i></blockquote>"
@@ -65,6 +66,7 @@ fn catalog_and_detail_callbacks_round_trip() {
         (SettingPage::Apple, "settings:view:apple"),
         (SettingPage::Scopes, "settings:view:scopes"),
         (SettingPage::Storefront, "settings:view:storefront"),
+        (SettingPage::Scheduler, "settings:view:scheduler"),
     ];
 
     for (page, expected_code) in pages {

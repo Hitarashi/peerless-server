@@ -3,7 +3,8 @@ use diesel::prelude::*;
 use music::Codec;
 
 use crate::schema::{
-    albums, channels, pending_invites, settings, tg_worker_sessions, tracks, users,
+    albums, artists, channels, pending_invites, scheduler_state, settings, tg_worker_sessions,
+    tracks, users,
 };
 
 #[derive(Debug, Clone, Default, Queryable, Selectable)]
@@ -160,4 +161,34 @@ pub struct NewPendingInvite<'a> {
     pub prompt_msg_id: Option<i32>,
     pub command_msg_id: Option<i32>,
     pub status: &'a str,
+}
+
+#[derive(Debug, Clone, Queryable, Selectable)]
+#[diesel(table_name = artists)]
+pub struct Artist {
+    pub apple_id: String,
+    pub name: Option<String>,
+    pub last_run_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Insertable)]
+#[diesel(table_name = artists)]
+pub struct NewArtist<'a> {
+    pub apple_id: &'a str,
+    pub name: Option<&'a str>,
+    pub last_run_at: Option<DateTime<Utc>>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Queryable, Selectable)]
+#[diesel(table_name = scheduler_state)]
+pub struct SchedulerState {
+    pub id: i16,
+    pub last_run_at: Option<DateTime<Utc>>,
+    pub last_status: String,
+    pub last_artists_count: i32,
+    pub last_albums_count: i32,
+    pub updated_at: DateTime<Utc>,
 }

@@ -1,15 +1,17 @@
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 use diesel::prelude::*;
 use diesel_async::RunQueryDsl;
 use peerless_core::{BotSettings, RippingMode, default_settings};
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 use crate::{DbError, DbPool, models::SettingsRow, schema::settings};
 
 pub struct SettingsStore {
     pool: DbPool,
     cached_settings: RwLock<BotSettings>,
+    changed_notify: Arc<Notify>,
 }
 
 impl SettingsStore {
@@ -17,7 +19,12 @@ impl SettingsStore {
         Self {
             pool,
             cached_settings: RwLock::new(default_settings()),
+            changed_notify: Arc::new(Notify::new()),
         }
+    }
+
+    pub fn changed_notify(&self) -> Arc<Notify> {
+        Arc::clone(&self.changed_notify)
     }
 
     pub async fn init(&self) -> Result<(), DbError> {
@@ -75,6 +82,7 @@ impl SettingsStore {
             .cached_settings
             .write()
             .expect("settings lock poisoned") = next.clone();
+        self.changed_notify.notify_waiters();
         next
     }
 
@@ -116,6 +124,9 @@ impl SettingsStore {
     pub async fn toggle_multi_link_rip(&self) -> bool {
         self.toggle("multi_link_rip_enabled").await
     }
+    pub async fn toggle_scheduler(&self) -> bool {
+        self.toggle("scheduler_enabled").await
+    }
     async fn toggle(&self, key: &str) -> bool {
         let current = self.get_settings();
         let value = match key {
@@ -124,6 +135,7 @@ impl SettingsStore {
             "playlist_rip_enabled" => !current.playlist_rip_enabled,
             "artist_rip_enabled" => !current.artist_rip_enabled,
             "txt_rip_enabled" => !current.txt_rip_enabled,
+            "scheduler_enabled" => !current.scheduler_enabled,
             _ => !current.multi_link_rip_enabled,
         };
         let settings = self.set_setting(key, json!(value)).await;
@@ -133,6 +145,7 @@ impl SettingsStore {
             "playlist_rip_enabled" => settings.playlist_rip_enabled,
             "artist_rip_enabled" => settings.artist_rip_enabled,
             "txt_rip_enabled" => settings.txt_rip_enabled,
+            "scheduler_enabled" => settings.scheduler_enabled,
             _ => settings.multi_link_rip_enabled,
         }
     }
@@ -157,6 +170,7 @@ fn canonical_key(key: &str) -> Option<&'static str> {
         "txt_rip_enabled" | "txtRipEnabled" => Some("txt_rip_enabled"),
         "multi_link_rip_enabled" | "multiLinkRipEnabled" => Some("multi_link_rip_enabled"),
         "default_storefront" | "defaultStorefront" | "storefront" => Some("default_storefront"),
+        "scheduler_enabled" | "schedulerEnabled" | "scheduler" => Some("scheduler_enabled"),
         _ => None,
     }
 }
@@ -205,6 +219,10 @@ fn apply_value(settings: &mut BotSettings, key: &str, value: &Value) -> bool {
                 false
             }
         }
+        "scheduler_enabled" => value
+            .as_bool()
+            .map(|v| settings.scheduler_enabled = v)
+            .is_some(),
         _ => false,
     }
 }
