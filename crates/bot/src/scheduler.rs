@@ -19,7 +19,6 @@ use tokio::task::JoinSet;
 
 use crate::{BotState, html::escape, presentation::readable_time_compact};
 
-const TARGET_ALBUMS_PER_RUN: usize = 700;
 const DB_CANDIDATE_BATCH: i64 = 50;
 const MAX_CANDIDATE_PROBES_PER_RUN: usize = 500;
 const RETRY_AFTER_FAILURE_DELAY: Duration = Duration::from_secs(300);
@@ -41,6 +40,7 @@ struct RunStats {
     tracks_cached: usize,
     tracks_failed: usize,
     skipped_recent: usize,
+    similar_discovered: usize,
     artist_names: Vec<String>,
     aborted_disabled: bool,
 }
@@ -147,17 +147,19 @@ async fn execute_daily_run(state: &BotState, repo: &ArtistsRepository) -> bool {
 
     let mut stats = RunStats::default();
     let mut tried_ids = HashSet::<String>::new();
+    let mut expanded_similar_for = HashSet::<String>::new();
     let mut discovery_round = 0usize;
     let mut empty_discovery_rounds = 0usize;
+    let mut album_limit =
+        engine::settings::resolve_scheduler_album_limit(&state.rip_deps.settings_snapshot());
 
-    while stats.albums_queued < TARGET_ALBUMS_PER_RUN
-        && tried_ids.len() < MAX_CANDIDATE_PROBES_PER_RUN
-    {
+    while stats.albums_queued < album_limit && tried_ids.len() < MAX_CANDIDATE_PROBES_PER_RUN {
         let settings = state.rip_deps.settings_snapshot();
         if !settings.scheduler_enabled {
             stats.aborted_disabled = true;
             break;
         }
+        album_limit = engine::settings::resolve_scheduler_album_limit(&settings);
         let default_storefront = engine::settings::resolve_default_storefront(&settings).to_owned();
 
         let candidates = gather_candidates(
@@ -165,8 +167,10 @@ async fn execute_daily_run(state: &BotState, repo: &ArtistsRepository) -> bool {
             repo,
             &default_storefront,
             &tried_ids,
+            &mut expanded_similar_for,
             &mut discovery_round,
             &mut stats.skipped_recent,
+            &mut stats.similar_discovered,
         )
         .await;
 
@@ -181,13 +185,14 @@ async fn execute_daily_run(state: &BotState, repo: &ArtistsRepository) -> bool {
         empty_discovery_rounds = 0;
 
         for (apple_id, mut artist_name) in candidates {
-            if stats.albums_queued >= TARGET_ALBUMS_PER_RUN
-                || tried_ids.len() >= MAX_CANDIDATE_PROBES_PER_RUN
-            {
+            let live_settings = state.rip_deps.settings_snapshot();
+            if !live_settings.scheduler_enabled {
+                stats.aborted_disabled = true;
                 break;
             }
-            if !state.rip_deps.settings_snapshot().scheduler_enabled {
-                stats.aborted_disabled = true;
+            album_limit = engine::settings::resolve_scheduler_album_limit(&live_settings);
+            if stats.albums_queued >= album_limit || tried_ids.len() >= MAX_CANDIDATE_PROBES_PER_RUN
+            {
                 break;
             }
             if !tried_ids.insert(apple_id.clone()) {
@@ -236,6 +241,12 @@ async fn execute_daily_run(state: &BotState, repo: &ArtistsRepository) -> bool {
                 artist_name = Some(first_album.album.artist);
             }
 
+            // Expand artist discovery graph via similar artists for future picks.
+            if expanded_similar_for.insert(apple_id.clone()) {
+                stats.similar_discovered +=
+                    discover_and_save_similar(state, repo, &apple_id, &default_storefront).await;
+            }
+
             let artist_album_count = album_ids.len();
             stats.albums_queued += artist_album_count;
             tracing::info!(
@@ -243,6 +254,7 @@ async fn execute_daily_run(state: &BotState, repo: &ArtistsRepository) -> bool {
                 artist_name = ?artist_name,
                 artist_albums = artist_album_count,
                 cumulative_albums = stats.albums_queued,
+                album_limit,
                 "Queueing scheduled artist albums for dump"
             );
 
@@ -290,17 +302,48 @@ async fn execute_daily_run(state: &BotState, repo: &ArtistsRepository) -> bool {
         tracing::warn!(%error, "Failed persisting scheduler_state after run");
     }
 
-    send_admin_summary(state, &stats, started.elapsed().as_secs()).await;
+    send_admin_summary(state, &stats, album_limit, started.elapsed().as_secs()).await;
     true
 }
 
+async fn discover_and_save_similar(
+    state: &BotState,
+    repo: &ArtistsRepository,
+    seed_artist_id: &str,
+    storefront: &str,
+) -> usize {
+    let Ok(similar) = state
+        .rip_deps
+        .catalog()
+        .fetch_similar_artists(seed_artist_id, storefront)
+        .await
+    else {
+        return 0;
+    };
+    let pairs: Vec<(String, Option<String>)> =
+        similar.into_iter().map(|a| (a.id, a.name)).collect();
+    if pairs.is_empty() {
+        return 0;
+    }
+    match repo.upsert_discovered(&pairs).await {
+        Ok(inserted) => inserted,
+        Err(error) => {
+            tracing::warn!(seed_artist_id, %error, "Failed saving similar artists to DB");
+            0
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn gather_candidates(
     state: &BotState,
     repo: &ArtistsRepository,
     default_storefront: &str,
     tried_ids: &HashSet<String>,
+    expanded_similar_for: &mut HashSet<String>,
     discovery_round: &mut usize,
     skipped_recent: &mut usize,
+    similar_discovered: &mut usize,
 ) -> Vec<(String, Option<String>)> {
     let exclude: Vec<String> = tried_ids.iter().cloned().collect();
     let now = Utc::now();
@@ -322,46 +365,88 @@ async fn gather_candidates(
     if pool.len() < 10 {
         let storefronts = discovery_storefronts(default_storefront);
         let sf = &storefronts[*discovery_round % storefronts.len()];
-        let discovered = if *discovery_round < storefronts.len() {
-            state
-                .rip_deps
-                .catalog()
-                .discover_chart_artists(sf)
-                .await
-                .unwrap_or_default()
-        } else {
-            let term_idx = (*discovery_round - storefronts.len()) % FALLBACK_SEARCH_TERMS.len();
-            let term = FALLBACK_SEARCH_TERMS[term_idx];
-            state
-                .rip_deps
-                .catalog()
-                .search_artists(term, 25, sf)
-                .await
-                .unwrap_or_default()
-        };
-        *discovery_round += 1;
 
-        let pairs: Vec<(String, Option<String>)> =
-            discovered.into_iter().map(|a| (a.id, a.name)).collect();
-        if let Err(error) = repo.upsert_discovered(&pairs).await {
-            tracing::warn!(%error, "Failed saving discovered artists to DB");
+        // Expand similar artists from existing known DB artists when available.
+        if let Ok(seeds) = repo.pick_random_seed_ids(4).await {
+            for seed_id in seeds {
+                if expanded_similar_for.insert(seed_id.clone())
+                    && let Ok(similar) = state
+                        .rip_deps
+                        .catalog()
+                        .fetch_similar_artists(&seed_id, sf)
+                        .await
+                {
+                    let pairs: Vec<(String, Option<String>)> =
+                        similar.into_iter().map(|a| (a.id, a.name)).collect();
+                    if let Ok(inserted) = repo.upsert_discovered(&pairs).await {
+                        *similar_discovered += inserted;
+                    }
+                    collect_eligible_candidates(
+                        repo,
+                        pairs,
+                        tried_ids,
+                        now,
+                        &mut pool,
+                        skipped_recent,
+                    )
+                    .await;
+                }
+            }
         }
 
-        for (id, name) in pairs {
-            if tried_ids.contains(&id) || pool.iter().any(|(existing, _)| existing == &id) {
-                continue;
+        if pool.len() < 10 {
+            let discovered = if *discovery_round < storefronts.len() {
+                state
+                    .rip_deps
+                    .catalog()
+                    .discover_chart_artists(sf)
+                    .await
+                    .unwrap_or_default()
+            } else {
+                let term_idx = (*discovery_round - storefronts.len()) % FALLBACK_SEARCH_TERMS.len();
+                let term = FALLBACK_SEARCH_TERMS[term_idx];
+                state
+                    .rip_deps
+                    .catalog()
+                    .search_artists(term, 25, sf)
+                    .await
+                    .unwrap_or_default()
+            };
+            *discovery_round += 1;
+
+            let pairs: Vec<(String, Option<String>)> =
+                discovered.into_iter().map(|a| (a.id, a.name)).collect();
+            if let Err(error) = repo.upsert_discovered(&pairs).await {
+                tracing::warn!(%error, "Failed saving discovered artists to DB");
             }
-            match repo.is_eligible(&id, now).await {
-                Ok(true) => pool.push((id, name)),
-                Ok(false) => *skipped_recent += 1,
-                Err(_) => {}
-            }
+            collect_eligible_candidates(repo, pairs, tried_ids, now, &mut pool, skipped_recent)
+                .await;
         }
     }
 
     let mut rng = rand::rng();
     pool.shuffle(&mut rng);
     pool
+}
+
+async fn collect_eligible_candidates(
+    repo: &ArtistsRepository,
+    pairs: Vec<(String, Option<String>)>,
+    tried_ids: &HashSet<String>,
+    now: DateTime<Utc>,
+    pool: &mut Vec<(String, Option<String>)>,
+    skipped_recent: &mut usize,
+) {
+    for (id, name) in pairs {
+        if tried_ids.contains(&id) || pool.iter().any(|(existing, _)| existing == &id) {
+            continue;
+        }
+        match repo.is_eligible(&id, now).await {
+            Ok(true) => pool.push((id, name)),
+            Ok(false) => *skipped_recent += 1,
+            Err(_) => {}
+        }
+    }
 }
 
 fn discovery_storefronts(default_storefront: &str) -> Vec<String> {
@@ -451,7 +536,12 @@ async fn dump_artist_albums(
     (succeeded, failed, ripped, cached, failed_tracks)
 }
 
-async fn send_admin_summary(state: &BotState, stats: &RunStats, elapsed_secs: u64) {
+async fn send_admin_summary(
+    state: &BotState,
+    stats: &RunStats,
+    album_limit: usize,
+    elapsed_secs: u64,
+) {
     let artist_preview = if stats.artist_names.is_empty() {
         "None".to_owned()
     } else if stats.artist_names.len() <= 8 {
@@ -480,12 +570,14 @@ async fn send_admin_summary(state: &BotState, stats: &RunStats, elapsed_secs: u6
     let text = format!(
         "{status_line}<br/><br/>\
          • <b>Artists dumped:</b> {} ({artist_preview})<br/>\
+         • <b>Similar artists discovered:</b> {}<br/>\
          • <b>Skipped (&lt; 6 months):</b> {}<br/>\
-         • <b>Albums queued:</b> {} (target ≥ {TARGET_ALBUMS_PER_RUN})<br/>\
+         • <b>Albums queued:</b> {} (target ≥ {album_limit})<br/>\
          • <b>Albums OK / Failed:</b> {} / {}<br/>\
          • <b>Tracks (Ripped · Cached · Failed):</b> {} · {} · {}<br/>\
          • <b>Elapsed:</b> {}",
         stats.artists_dumped,
+        stats.similar_discovered,
         stats.skipped_recent,
         stats.albums_queued,
         stats.albums_succeeded,

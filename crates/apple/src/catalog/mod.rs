@@ -85,6 +85,7 @@ enum CacheValue {
     Album(AlbumTracks),
     Artist(ArtistTracks),
     ArtistAlbumIds(Vec<String>),
+    SimilarArtists(Vec<CatalogArtist>),
     Search(Vec<TrackMeta>),
 }
 
@@ -835,20 +836,73 @@ impl<T: Transport> Catalog<T> {
         else {
             return Ok(Vec::new());
         };
-        let mut seen = HashSet::new();
-        let mut artists = Vec::new();
-        for item in items {
-            if let Some(id) = string(item, "id").filter(|id| is_valid_artist_id(id))
-                && seen.insert(id.to_owned())
-            {
-                artists.push(CatalogArtist {
-                    id: id.to_owned(),
-                    name: string(resource_attrs(item), "name").map(ToOwned::to_owned),
-                });
+        Ok(parse_artist_resources(items))
+    }
+
+    pub async fn fetch_similar_artists(
+        &self,
+        artist_id: &str,
+        storefront: &str,
+    ) -> Result<Vec<CatalogArtist>, CatalogError> {
+        let storefront = normalize_storefront(storefront);
+        let key = format!("similar_artists:{storefront}:{artist_id}");
+        if let Some(CacheValue::SimilarArtists(artists)) = self.get_cached(&key) {
+            return Ok(artists);
+        }
+
+        for region in storefront_fallbacks(&storefront) {
+            let url = format!(
+                "{AMP_API_BASE}/v1/catalog/{}/artists/{}?views=similar-artists",
+                urlencode(&region),
+                urlencode(artist_id),
+            );
+            let response = match self.get_json(&url, SEARCH_TIMEOUT, "similar artists").await {
+                Ok(body) => body,
+                Err(error) => {
+                    debug!(
+                        artist_id,
+                        storefront = %region,
+                        error = %error,
+                        "Apple Music similar artists lookup failed on storefront"
+                    );
+                    continue;
+                }
+            };
+            let items = response
+                .pointer("/data/0/views/similar-artists/data")
+                .or_else(|| response.get("data"))
+                .and_then(Value::as_array);
+            if let Some(items) = items {
+                let artists: Vec<CatalogArtist> = parse_artist_resources(items)
+                    .into_iter()
+                    .filter(|a| a.id != artist_id)
+                    .collect();
+                if !artists.is_empty() {
+                    self.set_cached(&key, CacheValue::SimilarArtists(artists.clone()));
+                    return Ok(artists);
+                }
             }
         }
-        Ok(artists)
+
+        self.set_cached(&key, CacheValue::SimilarArtists(Vec::new()));
+        Ok(Vec::new())
     }
+}
+
+fn parse_artist_resources(items: &[Value]) -> Vec<CatalogArtist> {
+    let mut seen = HashSet::new();
+    let mut artists = Vec::new();
+    for item in items {
+        if let Some(id) = string(item, "id").filter(|id| is_valid_artist_id(id))
+            && seen.insert(id.to_owned())
+        {
+            artists.push(CatalogArtist {
+                id: id.to_owned(),
+                name: string(resource_attrs(item), "name").map(ToOwned::to_owned),
+            });
+        }
+    }
+    artists
 }
 
 fn is_valid_artist_id(id: &str) -> bool {

@@ -833,3 +833,39 @@ async fn search_artists_returns_unique_numeric_artist_ids() {
     assert_eq!(artists[0].name.as_deref(), Some("Arijit Singh"));
     assert_eq!(artists[1].id, "999000");
 }
+
+#[tokio::test]
+async fn fetch_similar_artists_extracts_views_and_falls_back_storefront() {
+    let mut fake = FakeTransport::new();
+    fake.on(
+        "/v1/catalog/in/artists/100?views=similar-artists",
+        r#"{"data":[{"id":"100","type":"artists","views":{"similar-artists":{"data":[]}}}]}"#,
+    );
+    fake.on(
+        "/v1/catalog/us/artists/100?views=similar-artists",
+        r#"{
+            "data": [{
+                "id": "100",
+                "type": "artists",
+                "views": {
+                    "similar-artists": {
+                        "data": [
+                            {"id": "100", "type": "artists", "attributes": {"name": "Self"}},
+                            {"id": "201", "type": "artists", "attributes": {"name": "Similar A"}},
+                            {"id": "202", "type": "artists", "attributes": {"name": "Similar B"}}
+                        ]
+                    }
+                }
+            }]
+        }"#,
+    );
+    let catalog = configured_catalog(fake).await;
+    let similar = catalog
+        .fetch_similar_artists("100", "in")
+        .await
+        .expect("similar artists");
+    assert_eq!(similar.len(), 2);
+    assert_eq!(similar[0].id, "201");
+    assert_eq!(similar[0].name.as_deref(), Some("Similar A"));
+    assert_eq!(similar[1].id, "202");
+}

@@ -110,6 +110,19 @@ impl ArtistsRepository {
             .await?)
     }
 
+    pub async fn pick_random_seed_ids(&self, limit: i64) -> Result<Vec<String>, DbError> {
+        if limit <= 0 {
+            return Ok(Vec::new());
+        }
+        let mut connection = self.pool.connection().await?;
+        Ok(artists::table
+            .order(random())
+            .limit(limit)
+            .select(artists::apple_id)
+            .load::<String>(&mut *connection)
+            .await?)
+    }
+
     pub async fn mark_run(
         &self,
         apple_id: &str,

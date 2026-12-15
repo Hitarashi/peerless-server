@@ -7,9 +7,14 @@ fn default_true() -> bool {
 }
 
 pub const FALLBACK_STOREFRONT: &str = "in";
+pub const DEFAULT_SCHEDULER_ALBUM_LIMIT: u32 = 700;
 
 fn default_storefront() -> String {
     FALLBACK_STOREFRONT.to_string()
+}
+
+fn default_scheduler_album_limit() -> u32 {
+    DEFAULT_SCHEDULER_ALBUM_LIMIT
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -61,6 +66,8 @@ pub struct BotSettings {
     pub default_storefront: String,
     #[serde(default)]
     pub scheduler_enabled: bool,
+    #[serde(default = "default_scheduler_album_limit")]
+    pub scheduler_album_limit: u32,
 
     #[serde(flatten, default)]
     pub extra: HashMap<String, serde_json::Value>,
@@ -78,6 +85,7 @@ impl Default for BotSettings {
             apple_rip_enabled: true,
             default_storefront: default_storefront(),
             scheduler_enabled: false,
+            scheduler_album_limit: DEFAULT_SCHEDULER_ALBUM_LIMIT,
             extra: HashMap::new(),
         }
     }
@@ -144,6 +152,14 @@ pub fn resolve_default_storefront(settings: &BotSettings) -> &str {
     }
 }
 
+pub fn resolve_scheduler_album_limit(settings: &BotSettings) -> usize {
+    if settings.scheduler_album_limit == 0 {
+        DEFAULT_SCHEDULER_ALBUM_LIMIT as usize
+    } else {
+        settings.scheduler_album_limit as usize
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,6 +176,11 @@ mod tests {
         assert!(d.apple_rip_enabled);
         assert_eq!(d.default_storefront, "in");
         assert!(!d.scheduler_enabled);
+        assert_eq!(d.scheduler_album_limit, DEFAULT_SCHEDULER_ALBUM_LIMIT);
+        assert_eq!(
+            resolve_scheduler_album_limit(&d),
+            DEFAULT_SCHEDULER_ALBUM_LIMIT as usize
+        );
     }
 
     #[test]

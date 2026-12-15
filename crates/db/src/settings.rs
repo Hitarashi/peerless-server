@@ -171,6 +171,9 @@ fn canonical_key(key: &str) -> Option<&'static str> {
         "multi_link_rip_enabled" | "multiLinkRipEnabled" => Some("multi_link_rip_enabled"),
         "default_storefront" | "defaultStorefront" | "storefront" => Some("default_storefront"),
         "scheduler_enabled" | "schedulerEnabled" | "scheduler" => Some("scheduler_enabled"),
+        "scheduler_album_limit" | "schedulerAlbumLimit" | "scheduler_limit" => {
+            Some("scheduler_album_limit")
+        }
         _ => None,
     }
 }
@@ -223,6 +226,18 @@ fn apply_value(settings: &mut BotSettings, key: &str, value: &Value) -> bool {
             .as_bool()
             .map(|v| settings.scheduler_enabled = v)
             .is_some(),
+        "scheduler_album_limit" => {
+            if let Some(limit) = value
+                .as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+                .filter(|&v| v > 0)
+            {
+                settings.scheduler_album_limit = limit;
+                true
+            } else {
+                false
+            }
+        }
         _ => false,
     }
 }
@@ -268,5 +283,34 @@ mod tests {
             &json!("12")
         ));
         assert_eq!(settings.default_storefront, "gb");
+    }
+
+    #[test]
+    fn test_apply_value_scheduler_limit() {
+        let mut settings = default_settings();
+        assert_eq!(settings.scheduler_album_limit, 700);
+        assert_eq!(
+            canonical_key("scheduler_limit"),
+            Some("scheduler_album_limit")
+        );
+
+        assert!(apply_value(
+            &mut settings,
+            "scheduler_album_limit",
+            &json!(1200)
+        ));
+        assert_eq!(settings.scheduler_album_limit, 1200);
+
+        assert!(!apply_value(
+            &mut settings,
+            "scheduler_album_limit",
+            &json!(0)
+        ));
+        assert!(!apply_value(
+            &mut settings,
+            "scheduler_album_limit",
+            &json!(-5)
+        ));
+        assert_eq!(settings.scheduler_album_limit, 1200);
     }
 }

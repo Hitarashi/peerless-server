@@ -43,7 +43,8 @@ pub fn render_catalog_text(settings: &engine::settings::BotSettings) -> String {
 • <b>Engine Mode:</b> {}<br/>\
 • <b>Apple Music Ripping:</b> {}<br/>\
 • <b>Default Storefront:</b> <code>{}</code><br/>\
-• <b>Daily Artist Scheduler:</b> {}<br/><br/>\
+• <b>Daily Artist Scheduler:</b> {}<br/>\
+• <b>Scheduler Album Limit:</b> <code>{}</code><br/><br/>\
 <b>Content Scopes (User Limits):</b><br/>\
 • <b>Album Ripping:</b> {}<br/>\
 • <b>Playlist Ripping:</b> {}<br/>\
@@ -55,6 +56,7 @@ pub fn render_catalog_text(settings: &engine::settings::BotSettings) -> String {
         flag(settings.apple_rip_enabled),
         storefront,
         flag(settings.scheduler_enabled),
+        engine::settings::resolve_scheduler_album_limit(settings),
         flag(settings.album_rip_enabled),
         flag(settings.playlist_rip_enabled),
         flag(settings.artist_rip_enabled),
@@ -310,21 +312,40 @@ fn render_scheduler_text(settings: &engine::settings::BotSettings) -> String {
     } else {
         "Disabled"
     };
+    let limit = engine::settings::resolve_scheduler_album_limit(settings);
     format!(
         "<b>Daily Artist Scheduler</b><br/><br/>\
-Current status: <b>{status}</b><br/><br/>\
+Current status: <b>{status}</b><br/>\
+Album quota per run: <code>{limit}</code><br/><br/>\
 <b>About this setting:</b><br/>\
-Runs daily at <code>00:00 UTC</code> (and once on initial boot if never run). Picks random Apple Music artists, skips any dumped within the last 6 months, and queues all their albums to the music dump channel until at least 700 albums are queued.<br/><br/>\
+Runs daily at <code>00:00 UTC</code> (and once on initial boot if never run). Picks random Apple Music artists (charts + similar artists + DB pool), skips any dumped within the last 6 months, and queues all their albums to the music dump channel until at least <code>{limit}</code> albums are queued.<br/><br/>\
 <b>How to configure via command:</b><br/>\
-<code>/settings scheduler &lt;on|off&gt;</code><br/><br/>\
-<blockquote><i>Use the button below to toggle this setting.</i></blockquote>",
+<code>/settings scheduler &lt;on|off&gt;</code><br/>\
+<code>/settings scheduler_limit &lt;count&gt;</code><br/><br/>\
+<blockquote><i>Use the buttons below to toggle or set a preset quota.</i></blockquote>",
     )
 }
 
-fn scheduler_keyboard(enabled: bool) -> ferogram::tl::enums::ReplyMarkup {
+fn scheduler_keyboard(enabled: bool, current_limit: usize) -> ferogram::tl::enums::ReplyMarkup {
     let toggle_label = if enabled { "Turn OFF" } else { "Turn ON" };
+    let limit_btn = |val: usize, data: &'static [u8]| {
+        let label = if current_limit == val {
+            format!("✓ {val} albums")
+        } else {
+            format!("{val} albums")
+        };
+        Button::callback(label, data)
+    };
     InlineKeyboard::new()
         .row([Button::callback(toggle_label, b"settings:scheduler")])
+        .row([
+            limit_btn(350, b"settings:sched_limit:350"),
+            limit_btn(700, b"settings:sched_limit:700"),
+        ])
+        .row([
+            limit_btn(1400, b"settings:sched_limit:1400"),
+            limit_btn(2500, b"settings:sched_limit:2500"),
+        ])
         .row([
             Button::callback("« Back to Catalog", b"settings:home"),
             Button::callback("Close", b"settings:close"),
@@ -357,7 +378,10 @@ pub(crate) async fn render_settings_view(
         }
         SettingPage::Scheduler => (
             render_scheduler_text(&settings),
-            scheduler_keyboard(settings.scheduler_enabled),
+            scheduler_keyboard(
+                settings.scheduler_enabled,
+                engine::settings::resolve_scheduler_album_limit(&settings),
+            ),
         ),
     };
 
@@ -479,6 +503,9 @@ async fn subcommand_reply(state: Arc<BotState>, sub: &str, raw_value: &str) -> O
             }
         }
         "scheduler" | "scheduler_enabled" => {
+            if let Some(raw_limit) = normalized_value.strip_prefix("limit ") {
+                return set_scheduler_limit_reply(settings_store, raw_limit).await;
+            }
             let val = matches!(normalized_value.as_str(), "on" | "true" | "1");
             settings_store
                 .set_setting("scheduler_enabled", serde_json::json!(val))
@@ -488,7 +515,28 @@ async fn subcommand_reply(state: Arc<BotState>, sub: &str, raw_value: &str) -> O
                 if val { "ON" } else { "OFF" }
             ))
         }
+        "scheduler_limit" | "scheduler_album_limit" => {
+            set_scheduler_limit_reply(settings_store, &normalized_value).await
+        }
         _ => None,
+    }
+}
+
+async fn set_scheduler_limit_reply(
+    settings_store: &db::SettingsStore,
+    raw_value: &str,
+) -> Option<String> {
+    if let Ok(limit) = raw_value.trim().parse::<u32>()
+        && limit > 0
+    {
+        settings_store
+            .set_setting("scheduler_album_limit", serde_json::json!(limit))
+            .await;
+        Some(format!(
+            "Scheduler album limit set to: <code>{limit}</code>"
+        ))
+    } else {
+        Some("Usage: <code>/settings scheduler_limit &lt;positive integer&gt;</code>".to_owned())
     }
 }
 
@@ -617,6 +665,21 @@ pub async fn callback(state: Arc<BotState>, query: CallbackQuery, action: Settin
                 .await;
             if let (Some(peer), Some(id)) = (peer, message_id) {
                 render_settings_view(&state, &peer, SettingPage::Storefront, Some(id), None).await;
+            }
+        }
+        SettingsAction::SetSchedulerLimit(limit) => {
+            state
+                .rip_deps
+                .settings()
+                .set_setting("scheduler_album_limit", serde_json::json!(limit))
+                .await;
+            let _ = query
+                .answer()
+                .text(format!("Scheduler album limit set to: {limit}"))
+                .send(&state.client)
+                .await;
+            if let (Some(peer), Some(id)) = (peer, message_id) {
+                render_settings_view(&state, &peer, SettingPage::Scheduler, Some(id), None).await;
             }
         }
     }

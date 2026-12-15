@@ -54,6 +54,7 @@ pub enum SettingsAction {
     View(SettingPage),
     SetMode(peerless_core::RippingMode),
     SetStorefront(String),
+    SetSchedulerLimit(u32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -259,6 +260,13 @@ fn decode_settings(parts: Vec<&str>) -> Result<SettingsAction, DecodeError> {
         ["sf", code] if code.len() == 2 && code.chars().all(|c| c.is_ascii_alphabetic()) => {
             Ok(SettingsAction::SetStorefront((*code).to_ascii_lowercase()))
         }
+        ["sched_limit", raw] => {
+            let limit = raw.parse::<u32>().map_err(|_| DecodeError::Malformed)?;
+            if limit == 0 {
+                return Err(DecodeError::Malformed);
+            }
+            Ok(SettingsAction::SetSchedulerLimit(limit))
+        }
         ["mode"] => Ok(SettingsAction::Mode),
         ["apple"] => Ok(SettingsAction::Toggle(SettingFeature::Apple)),
         ["album"] => Ok(SettingsAction::Toggle(SettingFeature::Album)),
@@ -353,6 +361,7 @@ fn encode_settings(action: &SettingsAction) -> String {
         ),
         SettingsAction::SetMode(mode) => format!("settings:set_mode:{}", mode.as_str()),
         SettingsAction::SetStorefront(sf) => format!("settings:sf:{}", sf.to_ascii_lowercase()),
+        SettingsAction::SetSchedulerLimit(limit) => format!("settings:sched_limit:{limit}"),
     }
 }
 
@@ -416,6 +425,7 @@ mod tests {
                 peerless_core::RippingMode::CacheOnly,
             )),
             TelegramAction::Settings(SettingsAction::SetStorefront("us".into())),
+            TelegramAction::Settings(SettingsAction::SetSchedulerLimit(1000)),
             TelegramAction::Report(ReportAction::Dismiss {
                 report_id: "7".into(),
             }),

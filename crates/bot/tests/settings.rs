@@ -13,7 +13,8 @@ fn settings_text_renders_expected_layout() {
         "• <b>Engine Mode:</b> <b>Live ripping</b> (Cache hits and live decryption)<br/>"
     ));
     assert!(text.contains("• <b>Apple Music Ripping:</b> Enabled<br/>"));
-    assert!(text.contains("• <b>Daily Artist Scheduler:</b> Disabled<br/><br/>"));
+    assert!(text.contains("• <b>Daily Artist Scheduler:</b> Disabled<br/>"));
+    assert!(text.contains("• <b>Scheduler Album Limit:</b> <code>700</code><br/><br/>"));
     assert!(text.contains("• <b>Album Ripping:</b> Enabled<br/>"));
     assert!(text.ends_with(
         "<blockquote><i>Select a setting below to view details, learn how to configure it, or change values.</i></blockquote>"
@@ -85,4 +86,11 @@ fn catalog_and_detail_callbacks_round_trip() {
     let sf = TelegramAction::Settings(SettingsAction::SetStorefront("jp".to_string()));
     assert_eq!(sf.encode(), "settings:sf:jp");
     assert_eq!(TelegramAction::decode("settings:sf:jp").unwrap(), sf);
+
+    let limit = TelegramAction::Settings(SettingsAction::SetSchedulerLimit(1400));
+    assert_eq!(limit.encode(), "settings:sched_limit:1400");
+    assert_eq!(
+        TelegramAction::decode("settings:sched_limit:1400").unwrap(),
+        limit
+    );
 }
